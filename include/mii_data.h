@@ -66,7 +66,16 @@ struct MiiEntry {
     u16 favFood2;       // 0x22A2 (foodsDirtyMask bit 3)
     u16 favFood3;       // 0x22A4 (foodsDirtyMask bit 4)
     u8  foodsDirtyMask; // bit (fieldIdx - 3) set when edited
+    u8  eatenFoods[32]; // 0x1F30..0x1F4F US/EU/KR, 0x1E30..0x1E4F JP (eaten/discovered bitmask)
 };
+
+static inline bool isMiiFoodEaten(const MiiEntry& m, SaveRegion reg, u16 msbtId) {
+    if (msbtId == 0xFFFF) return true;
+    if (reg != REGION_US && reg != REGION_EU) return true;
+    int packed = foodMsbtToPackedSlot(reg, msbtId);
+    if (packed < 0 || packed >= 256) return true;
+    return (m.eatenFoods[packed / 8] & (u8)(1u << (packed % 8))) != 0;
+}
 
 static inline const char* getFavColorName(u8 c) {
     static const char* NAMES[12] = {
@@ -187,6 +196,7 @@ static inline void readMiiEntry(SafeFile* file, SaveRegion reg, int slot, MiiEnt
     file->read(getMiiFieldOffset(reg, slot, 0x22A0, 0x21A0), &m.favFood1, 2, &br);
     file->read(getMiiFieldOffset(reg, slot, 0x22A2, 0x21A2), &m.favFood2, 2, &br);
     file->read(getMiiFieldOffset(reg, slot, 0x22A4, 0x21A4), &m.favFood3, 2, &br);
+    file->read(getMiiFieldOffset(reg, slot, 0x1F30, 0x1E30), m.eatenFoods, 32, &br);
     m.foodsDirtyMask = 0;
 }
 
@@ -419,38 +429,45 @@ static inline void writeMiiEntry(SafeFile* file, SafeArchive* archive, SaveRegio
     file->write(getMiiFieldOffset(reg, slot, 0x1D80, 0x1D50), persClamped, 5, &bw);
 
     // Favorite / Disliked Foods + Mii Eaten/Discovered Food Bitmask Sync (0x1F30..0x1F4F US/EU, 0x1E30..0x1E4F JP)
-    if (in.foodsDirtyMask != 0) {
+    {
         struct FoodFieldSpec {
             u8 bit;
             u64 usOff;
             u64 jpOff;
             u16 val;
+            bool alwaysSyncEaten; // Fav #1..#3 are always discovered once populated (#74)
         };
         const FoodFieldSpec specs[7] = {
-            { 0, 0x2298, 0x2198, in.superFavFood   },
-            { 1, 0x229C, 0x219C, in.allTimeFavFood },
-            { 2, 0x22A0, 0x21A0, in.favFood1       },
-            { 3, 0x22A2, 0x21A2, in.favFood2       },
-            { 4, 0x22A4, 0x21A4, in.favFood3       },
-            { 5, 0x229E, 0x219E, in.worstFood      },
-            { 6, 0x229A, 0x219A, in.worstEverFood  },
+            { 0, 0x2298, 0x2198, in.superFavFood,   false },
+            { 1, 0x229C, 0x219C, in.allTimeFavFood, false },
+            { 2, 0x22A0, 0x21A0, in.favFood1,       true  },
+            { 3, 0x22A2, 0x21A2, in.favFood2,       true  },
+            { 4, 0x22A4, 0x21A4, in.favFood3,       true  },
+            { 5, 0x229E, 0x219E, in.worstFood,      false },
+            { 6, 0x229A, 0x219A, in.worstEverFood,  false },
         };
         for (int f = 0; f < 7; f++) {
-            if ((in.foodsDirtyMask & (u8)(1u << specs[f].bit)) == 0) continue;
+            bool isDirty = (in.foodsDirtyMask & (u8)(1u << specs[f].bit)) != 0;
+            if (!isDirty && !specs[f].alwaysSyncEaten) continue;
             u16 fval = specs[f].val;
             bool validF = (reg == REGION_US || reg == REGION_EU)
                               ? isValidFoodMsbtId(reg, fval)
                               : (fval == 0xFFFF || fval < 400);
             if (!validF) continue;
-            file->write(getMiiFieldOffset(reg, slot, specs[f].usOff, specs[f].jpOff), &fval, 2, &bw);
+            if (isDirty) {
+                file->write(getMiiFieldOffset(reg, slot, specs[f].usOff, specs[f].jpOff), &fval, 2, &bw);
+            }
             if (fval != 0xFFFF && (reg == REGION_US || reg == REGION_EU)) {
                 int packedF = foodMsbtToPackedSlot(reg, fval);
                 if (packedF >= 0 && packedF < 256) {
                     u64 eOff = getMiiFieldOffset(reg, slot, 0x1F30 + (u64)(packedF / 8), 0x1E30 + (u64)(packedF / 8));
                     u8 eByte = 0;
                     file->read(eOff, &eByte, 1, &br);
-                    eByte |= (u8)(1u << (packedF % 8));
-                    file->write(eOff, &eByte, 1, &bw);
+                    u8 mask = (u8)(1u << (packedF % 8));
+                    if ((eByte & mask) == 0) {
+                        eByte |= mask;
+                        file->write(eOff, &eByte, 1, &bw);
+                    }
                 }
             }
         }

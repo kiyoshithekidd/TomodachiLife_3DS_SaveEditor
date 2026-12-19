@@ -531,6 +531,7 @@ void rebuildCategoryFilter(CategoryInfo& cat) {
 void updateRegionOffsets() {
     switch (currentRegion) {
         case REGION_US:
+            categories[0].names = FOOD_NAMES;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
@@ -538,6 +539,7 @@ void updateRegionOffsets() {
             categories[6].saveBase = 0x19E2;
             break;
         case REGION_EU:
+            categories[0].names = FOOD_NAMES_EU;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_EU;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_EU;
@@ -545,6 +547,7 @@ void updateRegionOffsets() {
             categories[6].saveBase = 0x1A14;
             break;
         case REGION_JP:
+            categories[0].names = FOOD_NAMES;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
@@ -552,6 +555,7 @@ void updateRegionOffsets() {
             categories[6].saveBase = 0x19B0;
             break;
         case REGION_KR:
+            categories[0].names = FOOD_NAMES;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
@@ -559,6 +563,7 @@ void updateRegionOffsets() {
             categories[6].saveBase = 0x1A46;
             break;
         default:
+            categories[0].names = FOOD_NAMES;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
@@ -1505,12 +1510,12 @@ int main(int argc, char** argv) {
             adjustListNav(kDown, 18); // 3 Equipped + 7 Foods + 8 Level-Up Gifts
             if (kDown & KEY_B) {
                 writeMiiEntry(file.get(), archive.get(), currentRegion, activeMii);
-                activeMii.equippedClothesDirty = false;
-                activeMii.equippedHatDirty = false;
-                activeMii.equippedInteriorDirty = false;
-                activeMii.levelUpGiftsDirty = false;
-                activeMii.foodsDirtyMask = 0;
+                readMiiEntry(file.get(), currentRegion, activeMii.slotIndex, activeMii);
                 currentState = STATE_MII_SUBMENU; cursorIndex = 3; scrollOffset = 0;
+            }
+            if (kDown & KEY_X) {
+                activeMii.foodsDirtyMask |= 0x7F;
+                snprintf(statusToast, sizeof(statusToast), "All 7 foods queued to sync as eaten!");
             }
             if (kDown & KEY_Y) {
                 if (isMiiFieldOptional(cursorIndex)) {
@@ -2122,13 +2127,15 @@ int main(int argc, char** argv) {
                 if (i == 0) formatClothesName(activeMii.equippedClothes, activeMii.equippedClothesColor, r.value, sizeof(r.value));
                 else if (i == 1) formatHatName(activeMii.equippedHat, activeMii.equippedHatColor, r.value, sizeof(r.value));
                 else if (i == 2) formatInteriorName(activeMii.equippedInterior, r.value, sizeof(r.value));
-                else if (i == 3) formatFoodName(currentRegion, activeMii.superFavFood, r.value, sizeof(r.value));
-                else if (i == 4) formatFoodName(currentRegion, activeMii.allTimeFavFood, r.value, sizeof(r.value));
-                else if (i == 5) formatFoodName(currentRegion, activeMii.favFood1, r.value, sizeof(r.value));
-                else if (i == 6) formatFoodName(currentRegion, activeMii.favFood2, r.value, sizeof(r.value));
-                else if (i == 7) formatFoodName(currentRegion, activeMii.favFood3, r.value, sizeof(r.value));
-                else if (i == 8) formatFoodName(currentRegion, activeMii.worstFood, r.value, sizeof(r.value));
-                else formatFoodName(currentRegion, activeMii.worstEverFood, r.value, sizeof(r.value));
+                else {
+                    u16 fval = *getMiiEquipFoodFieldPtr(activeMii, i);
+                    formatFoodName(currentRegion, fval, r.value, sizeof(r.value));
+                    bool dirty = (activeMii.foodsDirtyMask & (u8)(1u << (i - 3))) != 0;
+                    if (fval != 0xFFFF && !dirty && !isMiiFoodEaten(activeMii, currentRegion, fval)) {
+                        size_t len = strlen(r.value);
+                        if (len + 6 < sizeof(r.value)) snprintf(r.value + len, sizeof(r.value) - len, " [???]");
+                    }
+                }
                 rows.push_back(r);
             }
             int maxGifts = getMaxQualifiedGiftSlots(activeMii);
@@ -2143,7 +2150,7 @@ int main(int argc, char** argv) {
                 rg.iconIdx = SPR_COUNT;
                 rows.push_back(rg);
             }
-            snprintf(bottomHint, sizeof(bottomHint), "[A] Full List   [Left/Right] +/-1   [Y] Clear\n[B] Save & Back  %s", statusToast);
+            snprintf(bottomHint, sizeof(bottomHint), "[A] Full List  [L/R] +/-1  [X] Sync Foods  [Y] Clear\n[B] Save & Back  %s", statusToast);
         } else if (currentState == STATE_MII_ITEM_PICKER) {
             headerIcon = SPR_ICON_MII;
             static const char* FIELD_TITLES[10] = {

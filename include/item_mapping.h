@@ -885,6 +885,8 @@ static inline bool isValidFoodMsbtId(SaveRegion reg, u16 msbtId) {
 
 static inline const char* getFoodNameByMsbt(SaveRegion reg, u16 msbtId) {
     int slot = foodMsbtToPackedSlot(reg, msbtId);
-    if (slot >= 0 && slot < FOOD_COUNT) return FOOD_NAMES[slot];
+    if (slot >= 0 && slot < FOOD_COUNT) {
+        return (reg == REGION_EU) ? FOOD_NAMES_EU[slot] : FOOD_NAMES[slot];
+    }
     return nullptr;
 }

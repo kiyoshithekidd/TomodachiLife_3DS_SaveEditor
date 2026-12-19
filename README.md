@@ -6,7 +6,7 @@ A native 3DS homebrew application to edit *Tomodachi Life* save files (`savedata
 
 If you have a modded 3DS and want to use the editor:
 
-1. **Download**: Grab the latest `TomodachiLife_3DS_SaveEditor.3dsx` or `TomodachiLife_3DS_SaveEditor.cia` from the [Releases](https://github.com/kiyoshithekidd/TomodachiLife_3DS_SaveEditior/releases) page.
+1. **Download**: Grab the latest `TomodachiLife_3DS_SaveEditor.3dsx` or `TomodachiLife_3DS_SaveEditor.cia` from the [Releases](https://github.com/kiyoshithekidd/TomodachiLife_3DS_SaveEditor/releases) page.
 2. **Install**:
    - **`.cia` (Home Menu)**: Copy `TomodachiLife_3DS_SaveEditor.cia` to your SD card, install it with **FBI**, and launch it directly from the 3DS Home Menu.
    - **`.3dsx` (Homebrew Launcher)**: Copy `TomodachiLife_3DS_SaveEditor.3dsx` into `/3ds/` on your SD card and launch it from the Homebrew Launcher.
@@ -21,7 +21,7 @@ If you have a modded 3DS and want to use the editor:
 | Category | Items | Status |
 |----------|-------|--------|
 | **Money** | Edit island funds (`+$100`, `±$10,000`, `Max $999,999.99`, `Reset $0`) | ✅ Working |
-| **Food** | 231 items (US) / 252 items (EU) | ✅ Working |
+| **Food** | 231 items (US/EU) with regional EU food names | ✅ Working |
 | **Clothes** | 447 items (US/EU) with per-item valid color counts (1–8 colors) | ✅ Working |
 | **Hats** | 219 items (US) / 215 items (EU) with per-item valid color counts (1–8 colors) | ✅ Working |
 | **Interiors** | 102 room styles (US/EU) aligned to internal game IDs | ✅ Working |
