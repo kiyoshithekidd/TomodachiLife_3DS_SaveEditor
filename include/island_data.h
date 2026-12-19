@@ -208,6 +208,71 @@ static inline const char* getEmotionName(u8 e) {
     return (e <= 4) ? NAMES[e] : "Unknown";
 }
 
+// Human-readable names for Active Mii Interaction Type IDs (0x0100..0x018F),
+// extracted 1-to-1 from RomFS Trouble_US_English_LZ.bin (MSBT block #1, 144 entries).
+static inline const char* getInteractionTypeName(u16 typeId) {
+    if (typeId == 0x0000) return "None";
+    if (typeId < 0x0100 || typeId > 0x018F) return "Invalid / Unknown";
+    static const char* INTERACTION_NAMES[144] = {
+        // 0x0100..0x0124: Food requests (fd_*)
+        "Food: Any", "Food: Specific", "Food: Dessert", "Food: Drink",
+        "Food: Sweet", "Food: Spicy", "Food: Salty", "Food: Sour",
+        "Food: Oily", "Food: Cold", "Food: Hot", "Food: Snack",
+        "Food: Fruit", "Food: Vegetable", "Food: Rice", "Food: Bread",
+        "Food: Meat", "Food: Fish", "Food: Egg", "Food: Japanese",
+        "Food: Western", "Food: Chinese", "Food: Italian", "Food: Noodle",
+        "Food: Luxury", "Food: American", "Food: Asian", "Food: British",
+        "Food: French", "Food: German", "Food: Spanish", "Food: Junk",
+        "Food: Korean", "Food: All-Time #1", "Food: All-Time #2", "Food: All-Time #3",
+        "Food: Tutorial",
+        // 0x0125..0x0135: Clothes requests (bd_*)
+        "Clothes: Any", "Clothes: Specific", "Clothes: Warm", "Clothes: Cool/Light",
+        "Clothes: Showy", "Clothes: Plain", "Clothes: Formal", "Clothes: Casual",
+        "Clothes: Cute", "Clothes: Stylish", "Clothes: Cool", "Clothes: Frumpy",
+        "Clothes: Eccentric", "Clothes: Safe", "Clothes: Skirt", "Clothes: Work",
+        "Clothes: Sports",
+        // 0x0136..0x0147: Hat / Headwear requests (hd_*)
+        "Hat: Any", "Hat: Specific", "Hat: Warm", "Hat: Showy",
+        "Hat: Plain", "Hat: Formal", "Hat: Casual", "Hat: Cute",
+        "Hat: Cool", "Hat: Frumpy", "Hat: Eccentric", "Hat: Safe",
+        "Hat: Sports", "Hat: Glasses", "Hat: Cute Glasses", "Hat: Eccentric Glasses",
+        "Hat: Accessory", "Hat: Cute Accessory",
+        // 0x0148: Room / Interior request (rm_*)
+        "Interior: New Room",
+        // 0x0149..0x015E: Relationships (re_*)
+        "Rel: Make Friend", "Rel: Want Friend", "Rel: Friend Setup", "Rel: Confess Love",
+        "Rel: Want Sweetheart", "Rel: Love Setup", "Rel: Setup Follow-Up", "Rel: Love Triangle",
+        "Rel: Introduce Lover", "Rel: Win Back Lover", "Rel: Go on Date", "Rel: Propose Marriage",
+        "Rel: Want Baby", "Rel: Baby Born", "Rel: Child Grown", "Rel: Fight (Angry)",
+        "Rel: Huge Fight", "Rel: Fight Mediator", "Rel: Make Up", "Rel: Joint Make Up",
+        "Rel: Break Up", "Rel: Divorce",
+        // 0x015F..0x0166: Sadness / Depression (de_*)
+        "Sad: Rejected", "Sad: Revenge Crush", "Sad: Dumped", "Sad: Divorced",
+        "Sad: Opposed", "Sad: After Fight", "Sad: Broke Up", "Sad: Got Divorced",
+        // 0x0167..0x016A: Catchphrases (ph_*)
+        "Phrase: Happy", "Phrase: Nervous", "Phrase: Sad", "Phrase: Worried",
+        // 0x016B..0x0172: Goods / Tools (tl_*)
+        "Goods: Camera", "Goods: Bath Set", "Goods: Cold Medicine", "Goods: Stomach Med",
+        "Goods: Hair Dye", "Goods: Travel Ticket", "Goods: Age-O-Matic", "Goods: Kid-O-Matic",
+        // 0x0173..0x0175: Checkups (cn_*)
+        "Check: Stomach", "Check: Inside Head", "Check: Sneeze",
+        // 0x0176..0x017B: Questions (qs_*)
+        "Ask: About Others", "Ask: About Friend", "Ask: About Best Friend", "Ask: About Sweetheart",
+        "Ask: About Spouse", "Ask: About Player",
+        // 0x017C..0x017D: Reports (rp_*)
+        "Report: Tutorial", "Report: Fountain",
+        // 0x017E..0x0186: Traveler / Wanderer (wd_*)
+        "Traveler: Food", "Traveler: Bath", "Traveler: Cold", "Traveler: Stomach",
+        "Traveler: Homesick", "Traveler: Meet Mii", "Traveler: Mosquito", "Traveler: Food (High)",
+        "Traveler: Cold (High)",
+        // 0x0187..0x018F: Misc / Etc (et_*)
+        "Misc: Letter", "Misc: Dropped Item", "Misc: After Drop", "Misc: Picked Up",
+        "Misc: Give Money", "Misc: Return Money", "Misc: Impression", "Misc: Boast",
+        "Misc: Face / Look"
+    };
+    return INTERACTION_NAMES[typeId - 0x0100];
+}
+
 static inline void readMiiInteraction(SafeFile* file, SaveRegion reg, int slot, MiiInteractionData& out) {
     memset(&out, 0, sizeof(out));
     if (!file || !file->isOpen() || slot < 0 || slot >= MAX_MIIS) return;

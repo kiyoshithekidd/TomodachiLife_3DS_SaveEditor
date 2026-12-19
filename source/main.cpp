@@ -1783,7 +1783,18 @@ int main(int argc, char** argv) {
             int d = (kDown & KEY_RIGHT) ? 1 : ((kDown & KEY_LEFT) ? -1 : 0);
             if (d != 0 || (kDown & KEY_A)) {
                 if (cursorIndex == 0) activeInteraction.emotion = (u8)((activeInteraction.emotion + 5 + (d ? d : 1)) % 5);
-                else if (cursorIndex == 1) activeInteraction.typeId = (u16)((int)activeInteraction.typeId + (d ? d : 1));
+                else if (cursorIndex == 1) {
+                    int step = d ? d : 1;
+                    if (activeInteraction.typeId == 0x0000) {
+                        activeInteraction.typeId = (step > 0) ? 0x0100 : 0x018F;
+                    } else if (activeInteraction.typeId < 0x0100 || activeInteraction.typeId > 0x018F) {
+                        activeInteraction.typeId = 0x0100;
+                    } else {
+                        int next = (int)activeInteraction.typeId + step;
+                        if (next < 0x0100 || next > 0x018F) activeInteraction.typeId = 0x0000;
+                        else activeInteraction.typeId = (u16)next;
+                    }
+                }
                 else if (cursorIndex == 2) activeInteraction.target1 = (u16)((int)activeInteraction.target1 + (d ? d : 1));
                 else if (cursorIndex == 3) activeInteraction.target2 = (u16)((int)activeInteraction.target2 + (d ? d : 1));
             }
@@ -2304,7 +2315,7 @@ int main(int argc, char** argv) {
             headerIcon = SPR_ICON_INTERACTIONS;
             snprintf(headerTitle, sizeof(headerTitle), "%s — Window Bubble", miiList[selectedMiiListIdx].nickname);
             UIRow r0; snprintf(r0.label, sizeof(r0.label), "Bubble Emotion"); snprintf(r0.value, sizeof(r0.value), "%s", getEmotionName(activeInteraction.emotion)); r0.iconIdx = SPR_COUNT;
-            UIRow r1; snprintf(r1.label, sizeof(r1.label), "Interaction Type ID"); snprintf(r1.value, sizeof(r1.value), "0x%04X", activeInteraction.typeId); r1.iconIdx = SPR_COUNT;
+            UIRow r1; snprintf(r1.label, sizeof(r1.label), "Interaction Type"); snprintf(r1.value, sizeof(r1.value), "0x%04X %s", activeInteraction.typeId, getInteractionTypeName(activeInteraction.typeId)); r1.iconIdx = SPR_COUNT;
             UIRow r2; snprintf(r2.label, sizeof(r2.label), "Target Mii 1 Slot"); snprintf(r2.value, sizeof(r2.value), activeInteraction.target1 == 0xFFFF ? "None" : "%u", activeInteraction.target1); r2.iconIdx = SPR_COUNT;
             UIRow r3; snprintf(r3.label, sizeof(r3.label), "Target Mii 2 Slot"); snprintf(r3.value, sizeof(r3.value), activeInteraction.target2 == 0xFFFF ? "None" : "%u", activeInteraction.target2); r3.iconIdx = SPR_COUNT;
             rows.push_back(r0); rows.push_back(r1); rows.push_back(r2); rows.push_back(r3);

@@ -95,12 +95,13 @@ static inline const char* getRelationName(u8 r) {
 static inline const char* getLevelUpGiftName(u16 id) {
     if (id == 0xFFFF) return "None";
     static const char* GIFTS[28] = {
-        "Wii U", "3DS", "Study Kit", "Cell Phone", "Mirror", "Maracas",
-        "Acoustic Guitar", "Treadmill", "Yoga Mat", "Punching Bag",
-        "Frying Pan", "Sewing Machine", "Camera", "Laptop", "Dog Voucher",
-        "Cat Voucher", "Swing", "Slide", "Sandcastle Kit", "Bubble Blower",
-        "Hula Hoop", "Soccer Ball", "Baseball", "Tennis Racket",
-        "Golf Club", "Skateboard", "Comic Book", "Novel"
+        "Cell Phone", "Nintendo 3DS XL", "Study Kit", "Laptop",
+        "CD", "Book", "Wii U", "Yoga Manual",
+        "Treadmill", "Mirror", "Guitar", "Maracas",
+        "Rent-a-Cat Coupon", "Beauty Kit", "Scale", "Ballet Manual",
+        "Hula-Dancing Manual", "Soccer Ball", "Fishing Pole", "Baseball Bat",
+        "Bubble Blower", "Tennis Racket", "Golf Club", "Punching Bag",
+        "Rent-a-Dog Coupon", "Skateboard", "Kite", "Metal Detector"
     };
     return (id < 28) ? GIFTS[id] : "Gift";
 }
@@ -392,17 +393,22 @@ static inline void writeMiiEntry(SafeFile* file, SafeArchive* archive, SaveRegio
             }
         }
     }
-    if (in.levelUpGiftsDirty) {
+    // Always reconcile Owned Level-Up Gifts bitmask (0x1F54..0x1F57) with levelUpGifts[0..7]
+    {
         u32 giftMask = 0;
         file->read(getMiiFieldOffset(reg, slot, 0x1F54, 0x1E54), &giftMask, 4, &br);
-        giftMask &= 0xF0000000u; // preserve bits 28..31; rebuild 0..27 from active Level-Up Gifts
+        u32 newMask = giftMask & 0xF0000000u; // preserve bits 28..31; rebuild 0..27 from active Level-Up Gifts
         for (int g = 0; g < 8; g++) {
             u16 gid = in.levelUpGifts[g];
             if (gid != 0xFFFF && gid >= 28) gid = 0xFFFF;
-            file->write(getMiiFieldOffset(reg, slot, 0x2258 + g * 2, 0x2158 + g * 2), &gid, 2, &bw);
-            if (gid < 28) giftMask |= (1u << gid);
+            if (in.levelUpGiftsDirty) {
+                file->write(getMiiFieldOffset(reg, slot, 0x2258 + g * 2, 0x2158 + g * 2), &gid, 2, &bw);
+            }
+            if (gid < 28) newMask |= (1u << gid);
         }
-        file->write(getMiiFieldOffset(reg, slot, 0x1F54, 0x1E54), &giftMask, 4, &bw);
+        if (in.levelUpGiftsDirty || newMask != giftMask) {
+            file->write(getMiiFieldOffset(reg, slot, 0x1F54, 0x1E54), &newMask, 4, &bw);
+        }
     }
 
     u8 voiceClamped[6];
