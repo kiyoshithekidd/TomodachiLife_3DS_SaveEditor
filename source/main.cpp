@@ -672,7 +672,9 @@ void unlockCategoryAll(SafeFile* file, SafeArchive* archive, CategoryInfo* cat, 
         int originalIdx = cat->filteredIndices[i];
         if (originalIdx < 0 || originalIdx >= cat->maxItems) continue;
         if (cat->hasColors) {
-            for (int c = 0; c < 8; c++) {
+            int validColors = getValidColorCount(cat, originalIdx);
+            if (validColors > 8) validColors = 8;
+            for (int c = 0; c < validColors; c++) {
                 u32 off = (u32)(originalIdx * cat->bytesPerItem + c);
                 if (off < totalBytes && buf[off] != 0xFF) buf[off] = val;
             }
@@ -734,7 +736,9 @@ void unlockSpecialItems(SafeFile* file, SafeArchive* archive, CategoryInfo* cat,
     for (int idx = 0; idx < slotCount; idx++) {
         int slot = (int)slots[idx];
         if (slot < 0 || slot >= cat->maxItems) continue;
-        for (int c = 0; c < 8; c++) {
+        int validColors = getValidColorCount(cat, slot);
+        if (validColors > 8) validColors = 8;
+        for (int c = 0; c < validColors; c++) {
             u32 off = (u32)(slot * cat->bytesPerItem + c);
             if (off < totalBytes && buf[off] != 0xFF) buf[off] = val;
         }
@@ -812,6 +816,7 @@ struct SaveIntegritySnapshot {
     u64 expectedSize = 0;
     u8 expectedHeader[8] = {0};
     std::vector<u32> shopFFOffsets;
+    std::vector<u32> shopInvalidFDOffsets;
 };
 
 static void captureIntegritySnapshot(SafeFile* file, SaveIntegritySnapshot& snap) {
@@ -819,6 +824,7 @@ static void captureIntegritySnapshot(SafeFile* file, SaveIntegritySnapshot& snap
     snap.expectedSize = 0;
     memset(snap.expectedHeader, 0, sizeof(snap.expectedHeader));
     snap.shopFFOffsets.clear();
+    snap.shopInvalidFDOffsets.clear();
     if (!file || !file->isOpen()) return;
 
     snap.expectedSize = file->getSize();
@@ -827,7 +833,7 @@ static void captureIntegritySnapshot(SafeFile* file, SaveIntegritySnapshot& snap
         return;
     }
 
-    // Snapshot all 0xFF sentinel offsets in Foods, Clothes, Hats, Interiors
+    // Snapshot all 0xFF sentinel offsets + trailing non-existent 0xFD color slots
     const int shopCats[4] = {0, 1, 2, 3};
     for (int ci = 0; ci < 4; ci++) {
         CategoryInfo& cat = categories[shopCats[ci]];
@@ -836,7 +842,16 @@ static void captureIntegritySnapshot(SafeFile* file, SaveIntegritySnapshot& snap
         std::vector<u8> buf(totalBytes, 0);
         if (R_FAILED(file->read(cat.saveBase, buf.data(), totalBytes, &br)) || br == 0) continue;
         for (u32 i = 0; i < br; i++) {
-            if (buf[i] == 0xFF) snap.shopFFOffsets.push_back(cat.saveBase + i);
+            if (buf[i] == 0xFF) {
+                snap.shopFFOffsets.push_back(cat.saveBase + i);
+            } else if (cat.hasColors && buf[i] == 0xFD) {
+                int slot = (int)(i / (u32)cat.bytesPerItem);
+                int col  = (int)(i % (u32)cat.bytesPerItem);
+                int vc   = getValidColorCount(&cat, slot);
+                if (vc > 0 && col >= vc) {
+                    snap.shopInvalidFDOffsets.push_back(cat.saveBase + i);
+                }
+            }
         }
     }
     snap.valid = true;
@@ -867,9 +882,9 @@ static bool validateAndCommitSave(SafeFile* file, SafeArchive* archive, SaveRegi
         }
     }
 
-    // 2. Auto-Repair Shop 0xFF Sentinels (if any were overwritten)
+    // 2. Auto-Repair Shop 0xFF Sentinels & Trailing Non-Existent 0xFD Colors
     int sentinelFixes = 0;
-    if (snap.valid && !snap.shopFFOffsets.empty()) {
+    if (snap.valid) {
         const u8 ffByte = 0xFF;
         for (size_t i = 0; i < snap.shopFFOffsets.size(); i++) {
             u32 off = snap.shopFFOffsets[i];
@@ -881,12 +896,23 @@ static bool validateAndCommitSave(SafeFile* file, SafeArchive* archive, SaveRegi
                 sentinelFixes++;
             }
         }
+        const u8 fdByte = 0xFD;
+        for (size_t i = 0; i < snap.shopInvalidFDOffsets.size(); i++) {
+            u32 off = snap.shopInvalidFDOffsets[i];
+            u8 cur = 0xFD;
+            u32 br = 0;
+            if (!R_FAILED(file->read(off, &cur, 1, &br)) && br == 1 && cur != 0xFD) {
+                u32 bw = 0;
+                file->write(off, &fdByte, 1, &bw);
+                sentinelFixes++;
+            }
+        }
     }
 
-    // 3. Auto-Sanitize All Registered Miis' Wardrobes against Shop 0xFF masks
+    // 3. Auto-Sanitize All Registered Miis' Wardrobes against validColors & Shop 0xFF masks
     int wardrobeFixes = sanitizeAllMiiWardrobes(file, nullptr, reg,
-                                                categories[1].saveBase, categories[1].maxItems,
-                                                categories[2].saveBase, categories[2].maxItems,
+                                                categories[1].saveBase, categories[1].maxItems, categories[1].colorCounts,
+                                                categories[2].saveBase, categories[2].maxItems, categories[2].colorCounts,
                                                 categories[3].saveBase, categories[3].maxItems,
                                                 categories[0].saveBase, categories[0].maxItems,
                                                 nullptr);
@@ -1237,8 +1263,10 @@ int main(int argc, char** argv) {
         wardrobeValidMasks.assign((size_t)cat->maxItems, 0);
         if (cat->hasColors) {
             for (int s = 0; s < cat->maxItems; s++) {
+                int vc = getValidColorCount(cat, s);
+                if (vc > 8) vc = 8;
                 u8 m = 0;
-                for (int c = 0; c < 8; c++) {
+                for (int c = 0; c < vc; c++) {
                     u32 off = (u32)(s * cat->bytesPerItem + c);
                     if (off < br && shopBuf[off] != 0xFF) m |= (u8)(1u << c);
                 }
@@ -2279,8 +2307,8 @@ int main(int argc, char** argv) {
                 } else if (cursorIndex == 8) {
                     int checked = 0;
                     int fixed = sanitizeAllMiiWardrobes(file.get(), archive.get(), currentRegion,
-                                                        categories[1].saveBase, categories[1].maxItems,
-                                                        categories[2].saveBase, categories[2].maxItems,
+                                                        categories[1].saveBase, categories[1].maxItems, categories[1].colorCounts,
+                                                        categories[2].saveBase, categories[2].maxItems, categories[2].colorCounts,
                                                         categories[3].saveBase, categories[3].maxItems,
                                                         categories[0].saveBase, categories[0].maxItems,
                                                         &checked);

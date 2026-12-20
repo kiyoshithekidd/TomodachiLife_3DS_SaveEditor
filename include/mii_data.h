@@ -668,11 +668,11 @@ static inline void writeMiiEatenFoods(SafeFile* file, SafeArchive* archive, Save
     if (archive && archive->get() != 0) archive->commit();
 }
 
-// Sanitize all registered Miis' wardrobes against the save file's own Shop 0xFF sentinel bytes.
+// Sanitize all registered Miis' wardrobes against BOTH valid color counts and the save file's Shop 0xFF sentinels.
 // Strips any invalid color/item bits that could cause Tomodachi Life to reject the save as corrupted.
 static inline int sanitizeAllMiiWardrobes(SafeFile* file, SafeArchive* archive, SaveRegion reg,
-                                          u32 clothesShopBase, int clothesMax,
-                                          u32 hatsShopBase, int hatsMax,
+                                          u32 clothesShopBase, int clothesMax, const u8* clothesColorCounts,
+                                          u32 hatsShopBase, int hatsMax, const u8* hatsColorCounts,
                                           u32 interiorsShopBase, int interiorsMax,
                                           u32 foodsShopBase, int foodsMax,
                                           int* outChecked = nullptr) {
@@ -696,16 +696,20 @@ static inline int sanitizeAllMiiWardrobes(SafeFile* file, SafeArchive* archive, 
 
     u8 validClothes[447] = {0};
     for (int s = 0; s < cLim; s++) {
+        int vc = (clothesColorCounts != nullptr && clothesColorCounts[s] > 0) ? (int)clothesColorCounts[s] : 8;
+        if (vc > 8) vc = 8;
         u8 m = 0;
-        for (int c = 0; c < 8; c++) {
+        for (int c = 0; c < vc; c++) {
             if (cShop[(size_t)s * 8 + c] != 0xFF) m |= (u8)(1u << c);
         }
         validClothes[s] = m;
     }
     u8 validHats[219] = {0};
     for (int s = 0; s < hLim; s++) {
+        int vc = (hatsColorCounts != nullptr && hatsColorCounts[s] > 0) ? (int)hatsColorCounts[s] : 8;
+        if (vc > 8) vc = 8;
         u8 m = 0;
-        for (int c = 0; c < 8; c++) {
+        for (int c = 0; c < vc; c++) {
             if (hShop[(size_t)s * 8 + c] != 0xFF) m |= (u8)(1u << c);
         }
         validHats[s] = m;
