@@ -667,3 +667,98 @@ static inline void writeMiiEatenFoods(SafeFile* file, SafeArchive* archive, Save
     file->write(getMiiFieldOffset(reg, slot, 0x1F30, 0x1E30), eatenFoods, 32, &bw);
     if (archive && archive->get() != 0) archive->commit();
 }
+
+// Sanitize all registered Miis' wardrobes against the save file's own Shop 0xFF sentinel bytes.
+// Strips any invalid color/item bits that could cause Tomodachi Life to reject the save as corrupted.
+static inline int sanitizeAllMiiWardrobes(SafeFile* file, SafeArchive* archive, SaveRegion reg,
+                                          u32 clothesShopBase, int clothesMax,
+                                          u32 hatsShopBase, int hatsMax,
+                                          u32 interiorsShopBase, int interiorsMax,
+                                          u32 foodsShopBase, int foodsMax,
+                                          int* outChecked = nullptr) {
+    if (outChecked) *outChecked = 0;
+    if (!file || !file->isOpen()) return 0;
+
+    int cLim = (clothesMax > 447) ? 447 : clothesMax;
+    int hLim = (hatsMax > 219) ? 219 : hatsMax;
+    int iLim = (interiorsMax > 102) ? 102 : interiorsMax;
+    int fLim = (foodsMax > 231) ? 231 : foodsMax;
+
+    std::vector<u8> cShop((size_t)cLim * 8, 0xFF);
+    std::vector<u8> hShop((size_t)hLim * 8, 0xFF);
+    std::vector<u8> iShop((size_t)iLim, 0xFF);
+    std::vector<u8> fShop((size_t)fLim, 0xFF);
+    u32 br = 0;
+    if (cLim > 0 && R_FAILED(file->read(clothesShopBase, cShop.data(), (u32)cShop.size(), &br))) return 0;
+    if (hLim > 0 && R_FAILED(file->read(hatsShopBase, hShop.data(), (u32)hShop.size(), &br))) return 0;
+    if (iLim > 0 && R_FAILED(file->read(interiorsShopBase, iShop.data(), (u32)iShop.size(), &br))) return 0;
+    if (fLim > 0 && R_FAILED(file->read(foodsShopBase, fShop.data(), (u32)fShop.size(), &br))) return 0;
+
+    u8 validClothes[447] = {0};
+    for (int s = 0; s < cLim; s++) {
+        u8 m = 0;
+        for (int c = 0; c < 8; c++) {
+            if (cShop[(size_t)s * 8 + c] != 0xFF) m |= (u8)(1u << c);
+        }
+        validClothes[s] = m;
+    }
+    u8 validHats[219] = {0};
+    for (int s = 0; s < hLim; s++) {
+        u8 m = 0;
+        for (int c = 0; c < 8; c++) {
+            if (hShop[(size_t)s * 8 + c] != 0xFF) m |= (u8)(1u << c);
+        }
+        validHats[s] = m;
+    }
+    u8 validInteriors[13] = {0};
+    for (int s = 0; s < iLim; s++) {
+        if (iShop[s] != 0xFF) validInteriors[s / 8] |= (u8)(1u << (s % 8));
+    }
+    u8 validFoods[32] = {0};
+    for (int s = 0; s < fLim; s++) {
+        if (fShop[s] != 0xFF) validFoods[s / 8] |= (u8)(1u << (s % 8));
+    }
+    // Preserve any bits beyond fLim..255 in eatenFoods? No, only 0..fLim-1 are valid foods;
+    // mask only within 0..fLim-1 so unknown trailing bytes in 0x1F30+29..31 are untouched.
+    int checked = 0;
+    int fixedMiis = 0;
+    for (int slot = 0; slot < MAX_MIIS; slot++) {
+        u8 regFlag = 0;
+        if (R_FAILED(file->read(getMiiFieldOffset(reg, slot, 0x22C8, 0x21C8), &regFlag, 1, &br)) || br != 1) continue;
+        if (regFlag != 1) continue;
+        checked++;
+
+        MiiWardrobeData wd;
+        readMiiWardrobe(file, reg, slot, wd);
+        bool cDirty = false, hDirty = false, iDirty = false, fDirty = false;
+        for (int s = 0; s < cLim; s++) {
+            u8 nv = (u8)(wd.clothes[s] & validClothes[s]);
+            if (nv != wd.clothes[s]) { wd.clothes[s] = nv; cDirty = true; }
+        }
+        for (int s = 0; s < hLim; s++) {
+            u8 nv = (u8)(wd.hats[s] & validHats[s]);
+            if (nv != wd.hats[s]) { wd.hats[s] = nv; hDirty = true; }
+        }
+        for (int b = 0; b < 13; b++) {
+            u8 nv = (u8)(wd.interiors[b] & validInteriors[b]);
+            if (nv != wd.interiors[b]) { wd.interiors[b] = nv; iDirty = true; }
+        }
+        for (int s = 0; s < fLim; s++) {
+            if (fShop[s] == 0xFF && (wd.eatenFoods[s / 8] & (1u << (s % 8)))) {
+                wd.eatenFoods[s / 8] &= (u8)~(1u << (s % 8));
+                fDirty = true;
+            }
+        }
+        if (cDirty || hDirty || iDirty || fDirty) {
+            u32 bw = 0;
+            if (cDirty) file->write(getMiiFieldOffset(reg, slot, 0x1F70, 0x1E70), wd.clothes, 447, &bw);
+            if (hDirty) file->write(getMiiFieldOffset(reg, slot, 0x2168, 0x2068), wd.hats, 219, &bw);
+            if (iDirty) file->write(getMiiFieldOffset(reg, slot, 0x1F59, 0x1E59), wd.interiors, 13, &bw);
+            if (fDirty) file->write(getMiiFieldOffset(reg, slot, 0x1F30, 0x1E30), wd.eatenFoods, 32, &bw);
+            fixedMiis++;
+        }
+    }
+    if (fixedMiis > 0 && archive && archive->get() != 0) archive->commit();
+    if (outChecked) *outChecked = checked;
+    return fixedMiis;
+}

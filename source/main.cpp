@@ -672,8 +672,7 @@ void unlockCategoryAll(SafeFile* file, SafeArchive* archive, CategoryInfo* cat, 
         int originalIdx = cat->filteredIndices[i];
         if (originalIdx < 0 || originalIdx >= cat->maxItems) continue;
         if (cat->hasColors) {
-            int validColors = getValidColorCount(cat, originalIdx);
-            for (int c = 0; c < validColors; c++) {
+            for (int c = 0; c < 8; c++) {
                 u32 off = (u32)(originalIdx * cat->bytesPerItem + c);
                 if (off < totalBytes && buf[off] != 0xFF) buf[off] = val;
             }
@@ -735,8 +734,7 @@ void unlockSpecialItems(SafeFile* file, SafeArchive* archive, CategoryInfo* cat,
     for (int idx = 0; idx < slotCount; idx++) {
         int slot = (int)slots[idx];
         if (slot < 0 || slot >= cat->maxItems) continue;
-        int validColors = getValidColorCount(cat, slot);
-        for (int c = 0; c < validColors; c++) {
+        for (int c = 0; c < 8; c++) {
             u32 off = (u32)(slot * cat->bytesPerItem + c);
             if (off < totalBytes && buf[off] != 0xFF) buf[off] = val;
         }
@@ -1102,6 +1100,36 @@ int main(int argc, char** argv) {
     MiiWardrobeData activeWardrobe;
     int wardrobeTab = 0; // 0=Clothes, 1=Hats, 2=Interiors, 3=Eaten Foods
     bool wardrobeDirty = false;
+    std::vector<u8> wardrobeValidMasks;
+    int wardrobeMasksTab = -1;
+    auto loadWardrobeValidMasks = [&](int tab) {
+        wardrobeValidMasks.clear();
+        wardrobeMasksTab = tab;
+        CategoryInfo* cat = (tab == 0) ? &categories[1]
+                          : (tab == 1) ? &categories[2]
+                          : (tab == 2) ? &categories[3]
+                                       : &categories[0];
+        if (!file || !file->isOpen() || cat->maxItems <= 0) return;
+        u32 totalBytes = (u32)(cat->maxItems * cat->bytesPerItem);
+        std::vector<u8> shopBuf(totalBytes, 0xFF);
+        u32 br = 0;
+        if (R_FAILED(file->read(cat->saveBase, shopBuf.data(), totalBytes, &br)) || br == 0) return;
+        wardrobeValidMasks.assign((size_t)cat->maxItems, 0);
+        if (cat->hasColors) {
+            for (int s = 0; s < cat->maxItems; s++) {
+                u8 m = 0;
+                for (int c = 0; c < 8; c++) {
+                    u32 off = (u32)(s * cat->bytesPerItem + c);
+                    if (off < br && shopBuf[off] != 0xFF) m |= (u8)(1u << c);
+                }
+                wardrobeValidMasks[s] = m;
+            }
+        } else {
+            for (int s = 0; s < cat->maxItems; s++) {
+                if ((u32)s < br && shopBuf[s] != 0xFF) wardrobeValidMasks[s] = 1;
+            }
+        }
+    };
     int relMiiAIdx = 0;
     int relMiiBIdx = 1;
     RelationshipPair activeRel;
@@ -1133,6 +1161,7 @@ int main(int argc, char** argv) {
         cachedInteractionsValid = false;
         cachedTravelersValid = false;
         cachedSongsValid = false;
+        wardrobeMasksTab = -1;
     };
 
     MenuState currentState = STATE_MAIN_MENU;
@@ -1808,6 +1837,7 @@ int main(int argc, char** argv) {
                 wardrobeTab = cursorIndex;
                 wardrobeDirty = false;
                 listSearchQuery[0] = '\0';
+                loadWardrobeValidMasks(wardrobeTab);
                 currentState = STATE_MII_WARDROBE_LIST;
                 cursorIndex = 0; scrollOffset = 0;
             }
@@ -1842,35 +1872,52 @@ int main(int argc, char** argv) {
                 currentState = STATE_MII_WARDROBE_MENU;
                 cursorIndex = wardrobeTab; scrollOffset = 0;
             }
+            if (wardrobeMasksTab != wardrobeTab) loadWardrobeValidMasks(wardrobeTab);
             if (kDown & KEY_X) {
                 if (wardrobeTab == 0) {
+                    int lim = (int)wardrobeValidMasks.size();
+                    if (lim > 447) lim = 447;
                     for (int orig : cat->filteredIndices) {
-                        if (orig >= 0 && orig < 447) {
-                            int vc = getValidColorCount(cat, orig);
-                            if (vc > 8) vc = 8;
-                            activeWardrobe.clothes[orig] = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
+                        if (orig >= 0 && orig < lim) {
+                            activeWardrobe.clothes[orig] = wardrobeValidMasks[orig];
                         }
                     }
-                    snprintf(statusToast, sizeof(statusToast), "Unlocked all Clothes for %s!", activeMii.nickname);
+                    for (int s = 0; s < lim; s++) activeWardrobe.clothes[s] &= wardrobeValidMasks[s];
+                    snprintf(statusToast, sizeof(statusToast), "Unlocked all valid Clothes for %s!", activeMii.nickname);
                 } else if (wardrobeTab == 1) {
+                    int lim = (int)wardrobeValidMasks.size();
+                    if (lim > 219) lim = 219;
                     for (int orig : cat->filteredIndices) {
-                        if (orig >= 0 && orig < 219) {
-                            int vc = getValidColorCount(cat, orig);
-                            if (vc > 8) vc = 8;
-                            activeWardrobe.hats[orig] = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
+                        if (orig >= 0 && orig < lim) {
+                            activeWardrobe.hats[orig] = wardrobeValidMasks[orig];
                         }
                     }
-                    snprintf(statusToast, sizeof(statusToast), "Unlocked all Hats for %s!", activeMii.nickname);
+                    for (int s = 0; s < lim; s++) activeWardrobe.hats[s] &= wardrobeValidMasks[s];
+                    snprintf(statusToast, sizeof(statusToast), "Unlocked all valid Hats for %s!", activeMii.nickname);
                 } else if (wardrobeTab == 2) {
+                    int lim = (int)wardrobeValidMasks.size();
+                    if (lim > 102) lim = 102;
                     for (int orig : cat->filteredIndices) {
-                        if (orig >= 0 && orig < 102) activeWardrobe.interiors[orig / 8] |= (u8)(1u << (orig % 8));
+                        if (orig >= 0 && orig < lim && wardrobeValidMasks[orig] != 0) {
+                            activeWardrobe.interiors[orig / 8] |= (u8)(1u << (orig % 8));
+                        }
                     }
-                    snprintf(statusToast, sizeof(statusToast), "Unlocked all Interiors for %s!", activeMii.nickname);
+                    for (int s = 0; s < lim; s++) {
+                        if (wardrobeValidMasks[s] == 0) activeWardrobe.interiors[s / 8] &= (u8)~(1u << (s % 8));
+                    }
+                    snprintf(statusToast, sizeof(statusToast), "Unlocked all valid Interiors for %s!", activeMii.nickname);
                 } else {
+                    int lim = (int)wardrobeValidMasks.size();
+                    if (lim > 231) lim = 231;
                     for (int orig : cat->filteredIndices) {
-                        if (orig >= 0 && orig < 231) activeWardrobe.eatenFoods[orig / 8] |= (u8)(1u << (orig % 8));
+                        if (orig >= 0 && orig < lim && wardrobeValidMasks[orig] != 0) {
+                            activeWardrobe.eatenFoods[orig / 8] |= (u8)(1u << (orig % 8));
+                        }
                     }
-                    snprintf(statusToast, sizeof(statusToast), "Marked all Foods eaten for %s!", activeMii.nickname);
+                    for (int s = 0; s < lim; s++) {
+                        if (wardrobeValidMasks[s] == 0) activeWardrobe.eatenFoods[s / 8] &= (u8)~(1u << (s % 8));
+                    }
+                    snprintf(statusToast, sizeof(statusToast), "Marked all valid Foods eaten for %s!", activeMii.nickname);
                 }
                 wardrobeDirty = true;
             }
@@ -1878,31 +1925,26 @@ int main(int argc, char** argv) {
                 int orig = cat->filteredIndices[visiblePos[cursorIndex]];
                 bool forceOff = (kDown & KEY_LEFT) != 0;
                 bool forceOn  = (kDown & KEY_RIGHT) != 0;
+                u8 validMask = (orig >= 0 && orig < (int)wardrobeValidMasks.size()) ? wardrobeValidMasks[orig] : 0;
                 if (wardrobeTab == 0 && orig >= 0 && orig < 447) {
-                    int vc = getValidColorCount(cat, orig);
-                    if (vc > 8) vc = 8;
-                    u8 fullMask = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
                     if (forceOff) activeWardrobe.clothes[orig] = 0;
-                    else if (forceOn) activeWardrobe.clothes[orig] = fullMask;
-                    else activeWardrobe.clothes[orig] = (activeWardrobe.clothes[orig] == 0) ? fullMask : 0;
+                    else if (forceOn) activeWardrobe.clothes[orig] = validMask;
+                    else activeWardrobe.clothes[orig] = ((activeWardrobe.clothes[orig] & validMask) == 0) ? validMask : 0;
                     wardrobeDirty = true;
                 } else if (wardrobeTab == 1 && orig >= 0 && orig < 219) {
-                    int vc = getValidColorCount(cat, orig);
-                    if (vc > 8) vc = 8;
-                    u8 fullMask = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
                     if (forceOff) activeWardrobe.hats[orig] = 0;
-                    else if (forceOn) activeWardrobe.hats[orig] = fullMask;
-                    else activeWardrobe.hats[orig] = (activeWardrobe.hats[orig] == 0) ? fullMask : 0;
+                    else if (forceOn) activeWardrobe.hats[orig] = validMask;
+                    else activeWardrobe.hats[orig] = ((activeWardrobe.hats[orig] & validMask) == 0) ? validMask : 0;
                     wardrobeDirty = true;
                 } else if (wardrobeTab == 2 && orig >= 0 && orig < 102) {
                     u8 bit = (u8)(1u << (orig % 8));
-                    if (forceOff) activeWardrobe.interiors[orig / 8] &= (u8)~bit;
+                    if (validMask == 0 || forceOff) activeWardrobe.interiors[orig / 8] &= (u8)~bit;
                     else if (forceOn) activeWardrobe.interiors[orig / 8] |= bit;
                     else activeWardrobe.interiors[orig / 8] ^= bit;
                     wardrobeDirty = true;
                 } else if (wardrobeTab == 3 && orig >= 0 && orig < 231) {
                     u8 bit = (u8)(1u << (orig % 8));
-                    if (forceOff) activeWardrobe.eatenFoods[orig / 8] &= (u8)~bit;
+                    if (validMask == 0 || forceOff) activeWardrobe.eatenFoods[orig / 8] &= (u8)~bit;
                     else if (forceOn) activeWardrobe.eatenFoods[orig / 8] |= bit;
                     else activeWardrobe.eatenFoods[orig / 8] ^= bit;
                     wardrobeDirty = true;
@@ -2070,7 +2112,7 @@ int main(int argc, char** argv) {
         }
         // ── Quick Extras & Save Repair (#48, #57) ────────────────────
         else if (currentState == STATE_EXTRAS_MENU) {
-            adjustListNav(kDown, 9);
+            adjustListNav(kDown, 10);
             if (kDown & KEY_B) { currentState = STATE_MAIN_MENU; cursorIndex = 13; scrollOffset = 0; }
             if ((kDown & KEY_A) && fileOpenSuccess) {
                 renderBusyFrame("Applying Extras...", "Updating save data. Please wait...");
@@ -2101,6 +2143,15 @@ int main(int argc, char** argv) {
                     int fixed = verifyAndRepairAllMiiChecksums(file.get(), archive.get(), currentRegion, &checked);
                     snprintf(statusToast, sizeof(statusToast), "Checked %d Miis: fixed %d CRCs!", checked, fixed);
                 } else if (cursorIndex == 8) {
+                    int checked = 0;
+                    int fixed = sanitizeAllMiiWardrobes(file.get(), archive.get(), currentRegion,
+                                                        categories[1].saveBase, categories[1].maxItems,
+                                                        categories[2].saveBase, categories[2].maxItems,
+                                                        categories[3].saveBase, categories[3].maxItems,
+                                                        categories[0].saveBase, categories[0].maxItems,
+                                                        &checked);
+                    snprintf(statusToast, sizeof(statusToast), "Sanitized %d/%d Miis' wardrobes!", fixed, checked);
+                } else if (cursorIndex == 9) {
                     if (restoreBackup(file.get(), archive.get(), true)) {
                         readIslandMetadata(file.get(), currentRegion, &currentMoney, islandNameUTF8);
                         snprintf(statusToast, sizeof(statusToast), "Restored savedataArc_initial.bak!");
@@ -2531,20 +2582,32 @@ int main(int argc, char** argv) {
                 } else {
                     snprintf(r.label, sizeof(r.label), "Item #%d", orig + 1);
                 }
+                u8 validMask = (orig >= 0 && orig < (int)wardrobeValidMasks.size()) ? wardrobeValidMasks[orig] : 0;
                 if (wardrobeTab == 0 || wardrobeTab == 1) {
                     u8 mask = (wardrobeTab == 0) ? ((orig < 447) ? activeWardrobe.clothes[orig] : 0)
                                                  : ((orig < 219) ? activeWardrobe.hats[orig] : 0);
-                    int vc = getValidColorCount(cat, orig);
-                    int ownedCols = 0;
-                    for (int b = 0; b < vc && b < 8; b++) if (mask & (1u << b)) ownedCols++;
-                    if (ownedCols == 0) snprintf(r.value, sizeof(r.value), "None");
-                    else snprintf(r.value, sizeof(r.value), "%d/%d col", ownedCols, vc);
+                    int totalCols = 0, ownedCols = 0;
+                    for (int b = 0; b < 8; b++) {
+                        if (validMask & (1u << b)) {
+                            totalCols++;
+                            if (mask & (1u << b)) ownedCols++;
+                        }
+                    }
+                    if (totalCols == 0) snprintf(r.value, sizeof(r.value), "N/A");
+                    else if (ownedCols == 0) snprintf(r.value, sizeof(r.value), "None");
+                    else snprintf(r.value, sizeof(r.value), "%d/%d col", ownedCols, totalCols);
                 } else if (wardrobeTab == 2) {
-                    bool owned = (orig < 102) && ((activeWardrobe.interiors[orig / 8] & (1u << (orig % 8))) != 0);
-                    snprintf(r.value, sizeof(r.value), "%s", owned ? "Owned" : "Locked");
+                    if (validMask == 0) snprintf(r.value, sizeof(r.value), "N/A");
+                    else {
+                        bool owned = (orig < 102) && ((activeWardrobe.interiors[orig / 8] & (1u << (orig % 8))) != 0);
+                        snprintf(r.value, sizeof(r.value), "%s", owned ? "Owned" : "Locked");
+                    }
                 } else {
-                    bool eaten = (orig < 231) && ((activeWardrobe.eatenFoods[orig / 8] & (1u << (orig % 8))) != 0);
-                    snprintf(r.value, sizeof(r.value), "%s", eaten ? "Eaten" : "Not Eaten");
+                    if (validMask == 0) snprintf(r.value, sizeof(r.value), "N/A");
+                    else {
+                        bool eaten = (orig < 231) && ((activeWardrobe.eatenFoods[orig / 8] & (1u << (orig % 8))) != 0);
+                        snprintf(r.value, sizeof(r.value), "%s", eaten ? "Eaten" : "Not Eaten");
+                    }
                 }
                 rows.push_back(r);
             }
@@ -2664,8 +2727,8 @@ int main(int argc, char** argv) {
         } else if (currentState == STATE_EXTRAS_MENU) {
             headerIcon = SPR_ICON_EXTRAS;
             snprintf(headerTitle, sizeof(headerTitle), "Quick Extras & Save Repair");
-            const char* labels[9] = {"Fill All Miis' Stomachs (100%)", "Empty All Miis' Stomachs (0%)", "Max All Miis (Lv.99 + Pocket)", "Resolve All Relationship Fights", "Reset Apartment Room Layout", "Reset Mii News Flashes", "Repair Malformed Interactions", "Verify & Repair Mii Checksums", "Restore Initial Clean Backup (.bak)"};
-            for (int i = 0; i < 9; i++) {
+            const char* labels[10] = {"Fill All Miis' Stomachs (100%)", "Empty All Miis' Stomachs (0%)", "Max All Miis (Lv.99 + Pocket)", "Resolve All Relationship Fights", "Reset Apartment Room Layout", "Reset Mii News Flashes", "Repair Malformed Interactions", "Verify & Repair Mii Checksums", "Sanitize All Mii Wardrobes", "Restore Initial Clean Backup (.bak)"};
+            for (int i = 0; i < 10; i++) {
                 UIRow r; snprintf(r.label, sizeof(r.label), "%s", labels[i]); snprintf(r.value, sizeof(r.value), "Run"); r.iconIdx = SPR_COUNT;
                 rows.push_back(r);
             }
