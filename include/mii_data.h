@@ -753,6 +753,49 @@ static inline int sanitizeAllMiiWardrobes(SafeFile* file, SafeArchive* archive, 
                 fDirty = true;
             }
         }
+        // Always ensure currently equipped Clothes, Hat, and Interior are owned in this Mii's wardrobe (#86).
+        // Prevents save corruption if a Mii is wearing a special/non-shop item (e.g. colorCounts == 0).
+        if (reg == REGION_US || reg == REGION_EU) {
+            u8 b11 = 0, b12 = 0;
+            u16 eqCloth = 0xFFFF, eqHat = 0xFFFF, eqInt = 0xFFFF;
+            file->read(getMiiFieldOffset(reg, slot, 0x1D11, 0x1CE1), &b11, 1, &br);
+            file->read(getMiiFieldOffset(reg, slot, 0x1D12, 0x1CE2), &b12, 1, &br);
+            file->read(getMiiFieldOffset(reg, slot, 0x1D42, 0x1D12), &eqCloth, 2, &br);
+            file->read(getMiiFieldOffset(reg, slot, 0x1D44, 0x1D14), &eqHat, 2, &br);
+            file->read(getMiiFieldOffset(reg, slot, 0x1F20, 0x1E20), &eqInt, 2, &br);
+
+            u8 cCol = (u8)(((b11 >> 6) & 0x03) | ((b12 & 0x01) << 2));
+            u8 hCol = (u8)((b12 >> 2) & 0x07);
+
+            int packedC = clothesMsbtToPackedSlot(eqCloth);
+            if (packedC >= 0 && packedC < 447) {
+                u8 bit = (u8)(1u << (cCol & 0x07));
+                if ((wd.clothes[packedC] & bit) == 0) {
+                    wd.clothes[packedC] |= bit;
+                    cDirty = true;
+                }
+            }
+            if (eqHat != 0xFFFF) {
+                int packedH = hatMsbtToPackedSlot(eqHat);
+                if (packedH >= 0 && packedH < 219) {
+                    u8 bit = (u8)(1u << (hCol & 0x07));
+                    if ((wd.hats[packedH] & bit) == 0) {
+                        wd.hats[packedH] |= bit;
+                        hDirty = true;
+                    }
+                }
+            }
+            if (eqInt >= 8) {
+                int packedI = interiorMsbtToPackedSlot(eqInt);
+                if (packedI >= 0 && packedI < 102) {
+                    u8 bit = (u8)(1u << (packedI % 8));
+                    if ((wd.interiors[packedI / 8] & bit) == 0) {
+                        wd.interiors[packedI / 8] |= bit;
+                        iDirty = true;
+                    }
+                }
+            }
+        }
         if (cDirty || hDirty || iDirty || fDirty) {
             u32 bw = 0;
             if (cDirty) file->write(getMiiFieldOffset(reg, slot, 0x1F70, 0x1E70), wd.clothes, 447, &bw);

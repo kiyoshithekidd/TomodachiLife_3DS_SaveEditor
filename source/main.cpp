@@ -2036,25 +2036,26 @@ int main(int argc, char** argv) {
             }
             if (wardrobeMasksTab != wardrobeTab) loadWardrobeValidMasks(wardrobeTab);
             if (kDown & KEY_X) {
+                // Non-destructive Unlock All (#86): OR valid shop-backed bits onto existing
+                // wardrobe ownership without wiping already-owned special/non-shop items
+                // (e.g. hats whose colorCounts entry is 0, like cat ears or jester hat).
                 if (wardrobeTab == 0) {
                     int lim = (int)wardrobeValidMasks.size();
                     if (lim > 447) lim = 447;
                     for (int orig : cat->filteredIndices) {
                         if (orig >= 0 && orig < lim) {
-                            activeWardrobe.clothes[orig] = wardrobeValidMasks[orig];
+                            activeWardrobe.clothes[orig] |= wardrobeValidMasks[orig];
                         }
                     }
-                    for (int s = 0; s < lim; s++) activeWardrobe.clothes[s] &= wardrobeValidMasks[s];
                     snprintf(statusToast, sizeof(statusToast), "Unlocked all valid Clothes for %s!", activeMii.nickname);
                 } else if (wardrobeTab == 1) {
                     int lim = (int)wardrobeValidMasks.size();
                     if (lim > 219) lim = 219;
                     for (int orig : cat->filteredIndices) {
                         if (orig >= 0 && orig < lim) {
-                            activeWardrobe.hats[orig] = wardrobeValidMasks[orig];
+                            activeWardrobe.hats[orig] |= wardrobeValidMasks[orig];
                         }
                     }
-                    for (int s = 0; s < lim; s++) activeWardrobe.hats[s] &= wardrobeValidMasks[s];
                     snprintf(statusToast, sizeof(statusToast), "Unlocked all valid Hats for %s!", activeMii.nickname);
                 } else if (wardrobeTab == 2) {
                     int lim = (int)wardrobeValidMasks.size();
@@ -2064,9 +2065,6 @@ int main(int argc, char** argv) {
                             activeWardrobe.interiors[orig / 8] |= (u8)(1u << (orig % 8));
                         }
                     }
-                    for (int s = 0; s < lim; s++) {
-                        if (wardrobeValidMasks[s] == 0) activeWardrobe.interiors[s / 8] &= (u8)~(1u << (s % 8));
-                    }
                     snprintf(statusToast, sizeof(statusToast), "Unlocked all valid Interiors for %s!", activeMii.nickname);
                 } else {
                     int lim = (int)wardrobeValidMasks.size();
@@ -2075,9 +2073,6 @@ int main(int argc, char** argv) {
                         if (orig >= 0 && orig < lim && wardrobeValidMasks[orig] != 0) {
                             activeWardrobe.eatenFoods[orig / 8] |= (u8)(1u << (orig % 8));
                         }
-                    }
-                    for (int s = 0; s < lim; s++) {
-                        if (wardrobeValidMasks[s] == 0) activeWardrobe.eatenFoods[s / 8] &= (u8)~(1u << (s % 8));
                     }
                     snprintf(statusToast, sizeof(statusToast), "Marked all valid Foods eaten for %s!", activeMii.nickname);
                 }
