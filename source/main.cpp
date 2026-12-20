@@ -271,7 +271,7 @@ int savedItemCursor = 0;
 
 int getValidColorCount(const CategoryInfo* cat, int originalIdx) {
     if (!cat->hasColors) return 1;
-    if (cat->colorCounts != NULL && originalIdx >= 0 && originalIdx < cat->maxItems) {
+    if (cat->colorCounts != NULL && originalIdx >= 0 && originalIdx < cat->maxItems && originalIdx < cat->nameCount) {
         int count = (int)cat->colorCounts[originalIdx];
         if (count >= 0 && count <= cat->bytesPerItem) return count;
     }
@@ -529,9 +529,9 @@ u32 getIslandNameOffset(SaveRegion reg) {
 void rebuildCategoryFilter(CategoryInfo& cat) {
     cat.filteredIndices.clear();
     for (int i = 0; i < cat.maxItems; i++) {
-        if (cat.nameOffset + i >= cat.nameCount) break;
-        if (cat.colorCounts != NULL && cat.colorCounts[i] == 0) continue;
-        if (cat.hasSpecialLogic && cat.names != NULL) {
+        bool hasNamedEntry = (cat.names != NULL && (cat.nameOffset + i) < cat.nameCount);
+        if (cat.colorCounts != NULL && i < cat.nameCount && cat.colorCounts[i] == 0) continue;
+        if (cat.hasSpecialLogic && hasNamedEntry) {
             const char* name = cat.names[cat.nameOffset + i];
             if (strstr(name, "Unknown_Item") != NULL) continue;
             if (strstr(name, "Unknown_")     != NULL) continue;
@@ -548,46 +548,66 @@ void updateRegionOffsets() {
     switch (currentRegion) {
         case REGION_US:
             categories[0].names = FOOD_NAMES;
+            categories[0].maxItems = 231;
+            categories[1].maxItems = 447;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
+            categories[3].maxItems = 102;
+            categories[4].maxItems = 18;
             categories[5].names = TREASURES_NAMES_US;
             categories[6].saveBase = 0x19E2;
             break;
         case REGION_EU:
             categories[0].names = FOOD_NAMES_EU;
+            categories[0].maxItems = 231;
+            categories[1].maxItems = 447;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_EU;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_EU;
+            categories[3].maxItems = 102;
+            categories[4].maxItems = 18;
             categories[5].names = TREASURES_NAMES_EU;
             categories[6].saveBase = 0x1A14;
             break;
         case REGION_JP:
             categories[0].names = FOOD_NAMES;
+            categories[0].maxItems = 230;
+            categories[1].maxItems = 447;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
+            categories[3].maxItems = 100;
+            categories[4].maxItems = 17;
             categories[5].names = TREASURES_NAMES_US;
             categories[6].saveBase = 0x19B0;
             break;
         case REGION_KR:
             categories[0].names = FOOD_NAMES;
+            categories[0].maxItems = 255;
+            categories[1].maxItems = 456;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
+            categories[3].maxItems = 104;
+            categories[4].maxItems = 17;
             categories[5].names = TREASURES_NAMES_US;
             categories[6].saveBase = 0x1A46;
             break;
         default:
             categories[0].names = FOOD_NAMES;
+            categories[0].maxItems = 231;
+            categories[1].maxItems = 447;
             categories[1].colorCounts = CLOTHES_COLOR_COUNTS_US;
             categories[2].saveBase = 0xFF8;
             categories[2].colorCounts = HATS_COLOR_COUNTS_US;
+            categories[3].maxItems = 102;
+            categories[4].maxItems = 18;
             categories[5].names = TREASURES_NAMES_US;
             categories[6].saveBase = 0x19E2;
             break;
     }
-    rebuildCategoryFilter(categories[2]);
+    for (int i = 0; i < 6; i++) rebuildCategoryFilter(categories[i]);
 }
 
 // ── Special Items Logic ──────────────────────────────────────────────
@@ -604,11 +624,29 @@ static const u16 SPOTPASS_CLOTHES_SLOTS_EU[] = {
     280, 285, 295, 299, 304, 306, 313, 315, 321, 328, 329, 331, 345, 347, 348,
     359, 398, 445
 };
+static const u16 SPOTPASS_CLOTHES_SLOTS_JP[] = {
+    10, 11, 22, 30, 42, 48, 57, 72, 78, 79, 87, 89, 95, 146, 149, 164, 167,
+    176, 180, 187, 190, 202, 203, 204, 205, 212, 214, 230, 231, 238, 239, 255,
+    256, 259, 277, 281, 296, 298, 300, 305, 315, 319, 325, 327, 334, 336, 342,
+    349, 350, 351, 352, 366, 368, 369, 380, 393
+};
+static const u16 SPOTPASS_CLOTHES_SLOTS_KR[] = {
+    19, 26, 38, 42, 44, 53, 68, 74, 75, 81, 83, 89, 96, 134, 137, 150, 153,
+    157, 160, 167, 170, 179, 180, 181, 182, 189, 191, 207, 208, 215, 232, 233,
+    236, 254, 258, 274, 276, 281, 291, 295, 301, 303, 309, 311, 317, 324, 325,
+    326, 327, 338, 341, 343, 344, 355, 361, 368, 440, 452
+};
 static const u16 SPOTPASS_HATS_SLOTS_US[] = {
     5, 49, 63, 70, 90, 92, 95, 96, 108, 112, 121, 137, 142, 176, 178, 206
 };
 static const u16 SPOTPASS_HATS_SLOTS_EU[] = {
     0, 5, 18, 48, 55, 63, 70, 71, 79, 90, 92, 95, 96, 97, 108, 112, 137, 140, 176
+};
+static const u16 SPOTPASS_HATS_SLOTS_JP[] = {
+    5, 18, 46, 51, 66, 73, 93, 95, 98, 99, 103, 115, 140, 177, 180, 181, 192, 193
+};
+static const u16 SPOTPASS_HATS_SLOTS_KR[] = {
+    5, 15, 44, 55, 62, 81, 83, 86, 87, 91, 92, 103, 112, 127, 166, 167
 };
 
 static inline void formatItemQty(char* out, size_t outSize, u8 rawQty) {
@@ -660,6 +698,12 @@ void unlockSpecialItems(SafeFile* file, SafeArchive* archive, CategoryInfo* cat,
         if (currentRegion == REGION_EU) {
             slots = SPOTPASS_CLOTHES_SLOTS_EU;
             slotCount = (int)(sizeof(SPOTPASS_CLOTHES_SLOTS_EU) / sizeof(u16));
+        } else if (currentRegion == REGION_JP) {
+            slots = SPOTPASS_CLOTHES_SLOTS_JP;
+            slotCount = (int)(sizeof(SPOTPASS_CLOTHES_SLOTS_JP) / sizeof(u16));
+        } else if (currentRegion == REGION_KR) {
+            slots = SPOTPASS_CLOTHES_SLOTS_KR;
+            slotCount = (int)(sizeof(SPOTPASS_CLOTHES_SLOTS_KR) / sizeof(u16));
         } else {
             slots = SPOTPASS_CLOTHES_SLOTS_US;
             slotCount = (int)(sizeof(SPOTPASS_CLOTHES_SLOTS_US) / sizeof(u16));
@@ -668,6 +712,12 @@ void unlockSpecialItems(SafeFile* file, SafeArchive* archive, CategoryInfo* cat,
         if (currentRegion == REGION_EU) {
             slots = SPOTPASS_HATS_SLOTS_EU;
             slotCount = (int)(sizeof(SPOTPASS_HATS_SLOTS_EU) / sizeof(u16));
+        } else if (currentRegion == REGION_JP) {
+            slots = SPOTPASS_HATS_SLOTS_JP;
+            slotCount = (int)(sizeof(SPOTPASS_HATS_SLOTS_JP) / sizeof(u16));
+        } else if (currentRegion == REGION_KR) {
+            slots = SPOTPASS_HATS_SLOTS_KR;
+            slotCount = (int)(sizeof(SPOTPASS_HATS_SLOTS_KR) / sizeof(u16));
         } else {
             slots = SPOTPASS_HATS_SLOTS_US;
             slotCount = (int)(sizeof(SPOTPASS_HATS_SLOTS_US) / sizeof(u16));
@@ -700,7 +750,12 @@ void unlockSpecialItems(SafeFile* file, SafeArchive* archive, CategoryInfo* cat,
 void unlockSpecialFoods(SafeFile* file, SafeArchive* archive, u8 val) {
     if (!file || !file->isOpen()) return;
     u32 base = categories[6].saveBase;
-    if (base == 0) base = (currentRegion == REGION_EU) ? 0x1A14 : 0x19E2;
+    if (base == 0) {
+        if (currentRegion == REGION_EU) base = 0x1A14;
+        else if (currentRegion == REGION_JP) base = 0x19B0;
+        else if (currentRegion == REGION_KR) base = 0x1A46;
+        else base = 0x19E2;
+    }
 
     const u32 totalBytes = 49;
     u8 buf[totalBytes];
@@ -1096,9 +1151,12 @@ int main(int argc, char** argv) {
         pos.reserve(cat->filteredIndices.size());
         for (size_t i = 0; i < cat->filteredIndices.size(); i++) {
             int orig = cat->filteredIndices[i];
-            if (listSearchQuery[0] == '\0' || !cat->names ||
-                containsCaseInsensitive(cat->names[orig + cat->nameOffset], listSearchQuery)) {
+            if (listSearchQuery[0] == '\0') {
                 pos.push_back((int)i);
+            } else if (cat->names && (orig + cat->nameOffset) < cat->nameCount) {
+                if (containsCaseInsensitive(cat->names[orig + cat->nameOffset], listSearchQuery)) {
+                    pos.push_back((int)i);
+                }
             }
         }
         return pos;
@@ -2202,7 +2260,7 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < visiblePos.size(); i++) {
                 int orig = cat->filteredIndices[visiblePos[i]];
                 UIRow r;
-                if (cat->names != NULL) {
+                if (cat->names != NULL && (orig + cat->nameOffset) < cat->nameCount) {
                     strncpy(r.label, cat->names[orig + cat->nameOffset], sizeof(r.label) - 1);
                     r.label[sizeof(r.label) - 1] = '\0';
                     capitalizeString(r.label);
@@ -2466,7 +2524,7 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < visiblePos.size(); i++) {
                 int orig = cat->filteredIndices[visiblePos[i]];
                 UIRow r; r.iconIdx = SPR_COUNT;
-                if (cat->names != NULL) {
+                if (cat->names != NULL && (orig + cat->nameOffset) < cat->nameCount) {
                     strncpy(r.label, cat->names[orig + cat->nameOffset], sizeof(r.label) - 1);
                     r.label[sizeof(r.label) - 1] = '\0';
                     capitalizeString(r.label);
