@@ -620,3 +620,50 @@ static inline bool deleteMiiSlot(SafeFile* file, SafeArchive* archive, SaveRegio
     if (archive && archive->get() != 0) archive->commit();
     return (bw == stride);
 }
+
+// ── #79: Per-Mii Wardrobe & Eaten Foods Collections ──────────────────
+
+struct MiiWardrobeData {
+    u8 clothes[447];   // 0x1F70 + slot (JP 0x1E70): bitmask of owned colors (bits 0..validColors-1)
+    u8 hats[219];      // 0x2168 + slot (JP 0x2068): bitmask of owned colors (bits 0..validColors-1)
+    u8 interiors[13];  // 0x1F59 + (slot/8) (JP 0x1E59): 102 bits (0..101)
+    u8 eatenFoods[32]; // 0x1F30 + (slot/8) (JP 0x1E30): 231 bits (0..230)
+};
+
+static inline void readMiiWardrobe(SafeFile* file, SaveRegion reg, int slot, MiiWardrobeData& out) {
+    memset(&out, 0, sizeof(out));
+    if (!file || !file->isOpen() || slot < 0 || slot >= MAX_MIIS) return;
+    u32 br = 0;
+    file->read(getMiiFieldOffset(reg, slot, 0x1F70, 0x1E70), out.clothes, 447, &br);
+    file->read(getMiiFieldOffset(reg, slot, 0x2168, 0x2068), out.hats, 219, &br);
+    file->read(getMiiFieldOffset(reg, slot, 0x1F59, 0x1E59), out.interiors, 13, &br);
+    file->read(getMiiFieldOffset(reg, slot, 0x1F30, 0x1E30), out.eatenFoods, 32, &br);
+}
+
+static inline void writeMiiWardrobeClothes(SafeFile* file, SafeArchive* archive, SaveRegion reg, int slot, const u8* clothes) {
+    if (!file || !file->isOpen() || slot < 0 || slot >= MAX_MIIS) return;
+    u32 bw = 0;
+    file->write(getMiiFieldOffset(reg, slot, 0x1F70, 0x1E70), clothes, 447, &bw);
+    if (archive && archive->get() != 0) archive->commit();
+}
+
+static inline void writeMiiWardrobeHats(SafeFile* file, SafeArchive* archive, SaveRegion reg, int slot, const u8* hats) {
+    if (!file || !file->isOpen() || slot < 0 || slot >= MAX_MIIS) return;
+    u32 bw = 0;
+    file->write(getMiiFieldOffset(reg, slot, 0x2168, 0x2068), hats, 219, &bw);
+    if (archive && archive->get() != 0) archive->commit();
+}
+
+static inline void writeMiiWardrobeInteriors(SafeFile* file, SafeArchive* archive, SaveRegion reg, int slot, const u8* interiors) {
+    if (!file || !file->isOpen() || slot < 0 || slot >= MAX_MIIS) return;
+    u32 bw = 0;
+    file->write(getMiiFieldOffset(reg, slot, 0x1F59, 0x1E59), interiors, 13, &bw);
+    if (archive && archive->get() != 0) archive->commit();
+}
+
+static inline void writeMiiEatenFoods(SafeFile* file, SafeArchive* archive, SaveRegion reg, int slot, const u8* eatenFoods) {
+    if (!file || !file->isOpen() || slot < 0 || slot >= MAX_MIIS) return;
+    u32 bw = 0;
+    file->write(getMiiFieldOffset(reg, slot, 0x1F30, 0x1E30), eatenFoods, 32, &bw);
+    if (archive && archive->get() != 0) archive->commit();
+}

@@ -120,6 +120,20 @@ bool editStringWithKeyboard(char* outBuf, int maxChars, const char* hintText) {
     return false;
 }
 
+static inline bool containsCaseInsensitive(const char* haystack, const char* needle) {
+    if (!needle || needle[0] == '\0') return true;
+    if (!haystack) return false;
+    size_t nlen = strlen(needle);
+    for (const char* p = haystack; *p; p++) {
+        size_t j = 0;
+        while (j < nlen && p[j] && tolower((unsigned char)p[j]) == tolower((unsigned char)needle[j])) {
+            j++;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
 // ── State Machine ────────────────────────────────────────────────────
 
 enum MenuState {
@@ -142,6 +156,8 @@ enum MenuState {
     STATE_MII_GIFTS_FOODS,
     STATE_MII_ITEM_PICKER,
     STATE_MII_COLOR_PICKER,
+    STATE_MII_WARDROBE_MENU,
+    STATE_MII_WARDROBE_LIST,
     // Relationship Editor (#44)
     STATE_REL_MII_A,
     STATE_REL_MII_B,
@@ -1028,6 +1044,9 @@ int main(int argc, char** argv) {
     std::vector<MiiEntry> miiList;
     int selectedMiiListIdx = 0;
     MiiEntry activeMii;
+    MiiWardrobeData activeWardrobe;
+    int wardrobeTab = 0; // 0=Clothes, 1=Hats, 2=Interiors, 3=Eaten Foods
+    bool wardrobeDirty = false;
     int relMiiAIdx = 0;
     int relMiiBIdx = 1;
     RelationshipPair activeRel;
@@ -1067,21 +1086,79 @@ int main(int argc, char** argv) {
     int quantityToGive = 1;
     int colorCursor = 0;
     MenuState previousCategory = STATE_MAIN_MENU;
+    char listSearchQuery[32] = {0};
     const int MAX_VISIBLE_ROWS = 9;
     const int MAIN_MENU_ITEMS = 14;
 
+    auto getFilteredCategoryPositions = [&](CategoryInfo* cat) {
+        std::vector<int> pos;
+        if (!cat) return pos;
+        pos.reserve(cat->filteredIndices.size());
+        for (size_t i = 0; i < cat->filteredIndices.size(); i++) {
+            int orig = cat->filteredIndices[i];
+            if (listSearchQuery[0] == '\0' || !cat->names ||
+                containsCaseInsensitive(cat->names[orig + cat->nameOffset], listSearchQuery)) {
+                pos.push_back((int)i);
+            }
+        }
+        return pos;
+    };
+
+    auto getFilteredPickerSlots = [&](int fieldIdx, std::vector<u16>& outSlots, bool& hasColors, CategoryInfo*& cat) {
+        std::vector<u16> rawSlots;
+        getMiiPickerSlotList(fieldIdx, rawSlots, hasColors, cat);
+        outSlots.clear();
+        outSlots.reserve(rawSlots.size());
+        for (u16 s : rawSlots) {
+            if (listSearchQuery[0] == '\0') {
+                outSlots.push_back(s);
+                continue;
+            }
+            char nameBuf[64] = {0};
+            if (s == 0xFFFF) snprintf(nameBuf, sizeof(nameBuf), "None");
+            else if (fieldIdx == 0) snprintf(nameBuf, sizeof(nameBuf), "%s", getClothesNameByMsbt(s) ? getClothesNameByMsbt(s) : "");
+            else if (fieldIdx == 1) snprintf(nameBuf, sizeof(nameBuf), "%s", getHatNameByMsbt(s) ? getHatNameByMsbt(s) : "");
+            else if (fieldIdx == 2) formatInteriorName(s, nameBuf, sizeof(nameBuf));
+            else if (fieldIdx >= 3 && fieldIdx <= 9) formatFoodName(currentRegion, s, nameBuf, sizeof(nameBuf));
+            else snprintf(nameBuf, sizeof(nameBuf), "%s", getLevelUpGiftName(s));
+            if (containsCaseInsensitive(nameBuf, listSearchQuery)) {
+                outSlots.push_back(s);
+            }
+        }
+    };
+
     auto adjustListNav = [&](u32 kDown, int totalItems) {
-        if (totalItems <= 0) return;
+        if (totalItems <= 0) {
+            cursorIndex = 0;
+            scrollOffset = 0;
+            return;
+        }
+        if (cursorIndex >= totalItems) cursorIndex = totalItems - 1;
+        if (cursorIndex < 0) cursorIndex = 0;
         if (kDown & KEY_DUP) {
             cursorIndex = (cursorIndex > 0) ? cursorIndex - 1 : totalItems - 1;
         }
         if (kDown & KEY_DDOWN) {
             cursorIndex = (cursorIndex < totalItems - 1) ? cursorIndex + 1 : 0;
         }
+        if (currentState != STATE_MAIN_MENU && currentState != STATE_MII_SELECT) {
+            if (kDown & KEY_L) {
+                cursorIndex -= MAX_VISIBLE_ROWS;
+                if (cursorIndex < 0) cursorIndex = 0;
+            }
+            if (kDown & KEY_R) {
+                cursorIndex += MAX_VISIBLE_ROWS;
+                if (cursorIndex >= totalItems) cursorIndex = totalItems - 1;
+            }
+        }
         if (cursorIndex < scrollOffset) scrollOffset = cursorIndex;
         if (cursorIndex >= scrollOffset + MAX_VISIBLE_ROWS) {
             scrollOffset = cursorIndex - MAX_VISIBLE_ROWS + 1;
         }
+        if (scrollOffset > totalItems - MAX_VISIBLE_ROWS) {
+            scrollOffset = (totalItems > MAX_VISIBLE_ROWS) ? (totalItems - MAX_VISIBLE_ROWS) : 0;
+        }
+        if (scrollOffset < 0) scrollOffset = 0;
     };
 
     while (aptMainLoop()) {
@@ -1201,12 +1278,20 @@ int main(int argc, char** argv) {
         }
         else if (currentState >= STATE_CATEGORY_FOOD && currentState <= STATE_CATEGORY_TREASURES) {
             CategoryInfo* cat = getCategoryForState(currentState);
-            int maxItems = (int)cat->filteredIndices.size();
+            std::vector<int> visiblePos = getFilteredCategoryPositions(cat);
+            int maxItems = (int)visiblePos.size();
             adjustListNav(kDown, maxItems);
             if (kDown & KEY_B) {
+                listSearchQuery[0] = '\0';
                 int menuIdx = 1 + (int)(currentState - STATE_CATEGORY_FOOD);
                 currentState = STATE_MAIN_MENU;
                 cursorIndex = menuIdx; scrollOffset = 0;
+            }
+            if (kDown & KEY_Y) {
+                if (editStringWithKeyboard(listSearchQuery, 24, "Search items (blank = all)")) {
+                    cursorIndex = 0;
+                    scrollOffset = 0;
+                }
             }
             if ((kDown & KEY_X) && fileOpenSuccess) {
                 renderBusyFrame("Unlocking Category...", "Writing valid items (x99)...");
@@ -1214,8 +1299,8 @@ int main(int argc, char** argv) {
                 cachedCatState = STATE_MAIN_MENU;
                 snprintf(statusToast, sizeof(statusToast), "Unlocked all %s!", getTitleForState(currentState));
             }
-            if ((kDown & KEY_A) && maxItems > 0 && fileOpenSuccess) {
-                savedItemCursor = cursorIndex;
+            if ((kDown & KEY_A) && maxItems > 0 && cursorIndex < maxItems && fileOpenSuccess) {
+                savedItemCursor = visiblePos[cursorIndex];
                 previousCategory = currentState;
                 if (currentState == STATE_CATEGORY_CLOTHES || currentState == STATE_CATEGORY_HATS) {
                     currentState = STATE_COLOR_SELECT;
@@ -1235,7 +1320,11 @@ int main(int argc, char** argv) {
             if (kDown & KEY_DDOWN) colorCursor = (colorCursor < maxColorIdx) ? colorCursor + 1 : 0;
             if (kDown & KEY_B) {
                 currentState = previousCategory;
-                cursorIndex = savedItemCursor;
+                std::vector<int> visiblePos = getFilteredCategoryPositions(cat);
+                cursorIndex = 0;
+                for (size_t i = 0; i < visiblePos.size(); i++) {
+                    if (visiblePos[i] == savedItemCursor) { cursorIndex = (int)i; break; }
+                }
             }
             if (kDown & KEY_A) {
                 selectedColor = (colorCursor == 0) ? -1 : colorCursor - 1;
@@ -1253,7 +1342,12 @@ int main(int argc, char** argv) {
                     currentState = STATE_COLOR_SELECT;
                 } else {
                     currentState = previousCategory;
-                    cursorIndex = savedItemCursor;
+                    CategoryInfo* cat = getCategoryForState(previousCategory);
+                    std::vector<int> visiblePos = getFilteredCategoryPositions(cat);
+                    cursorIndex = 0;
+                    for (size_t i = 0; i < visiblePos.size(); i++) {
+                        if (visiblePos[i] == savedItemCursor) { cursorIndex = (int)i; break; }
+                    }
                 }
             }
             if (kDown & KEY_A && fileOpenSuccess) {
@@ -1331,7 +1425,7 @@ int main(int argc, char** argv) {
         }
         else if (currentState == STATE_MII_SUBMENU) {
             int prevCursor = cursorIndex;
-            adjustListNav(kDown, 8);
+            adjustListNav(kDown, 9);
             if (cursorIndex != prevCursor) confirmDeleteMii = false;
             if (kDown & KEY_B) {
                 confirmDeleteMii = false;
@@ -1345,19 +1439,23 @@ int main(int argc, char** argv) {
                 else if (cursorIndex == 2) { currentState = STATE_MII_VOICE_PERS; cursorIndex = 0; scrollOffset = 0; }
                 else if (cursorIndex == 3) { currentState = STATE_MII_GIFTS_FOODS; cursorIndex = 0; scrollOffset = 0; }
                 else if (cursorIndex == 4) {
+                    readMiiWardrobe(file.get(), currentRegion, activeMii.slotIndex, activeWardrobe);
+                    wardrobeDirty = false;
+                    currentState = STATE_MII_WARDROBE_MENU; cursorIndex = 0; scrollOffset = 0;
+                } else if (cursorIndex == 5) {
                     char path[128];
                     snprintf(path, sizeof(path), "sdmc:/3ds/tlse/miis/mii_%03d.tlmii", activeMii.slotIndex);
                     if (exportMiiTlmii(file.get(), currentRegion, activeMii.slotIndex, path)) {
                         snprintf(statusToast, sizeof(statusToast), "Exported mii_%03d.tlmii!", activeMii.slotIndex);
                     }
-                } else if (cursorIndex == 5) {
+                } else if (cursorIndex == 6) {
                     char path[128];
                     snprintf(path, sizeof(path), "sdmc:/3ds/tlse/miis/mii_%03d.tlmii", activeMii.slotIndex);
                     if (importMiiTlmii(file.get(), archive.get(), currentRegion, activeMii.slotIndex, path)) {
                         readMiiEntry(file.get(), currentRegion, activeMii.slotIndex, activeMii);
                         snprintf(statusToast, sizeof(statusToast), "Imported mii_%03d.tlmii!", activeMii.slotIndex);
                     }
-                } else if (cursorIndex == 6) {
+                } else if (cursorIndex == 7) {
                     renderBusyFrame("Cloning Mii...", "Copying Mii to first empty slot...");
                     int newSlot = cloneMiiSlot(file.get(), archive.get(), currentRegion, activeMii.slotIndex);
                     if (newSlot >= 0) {
@@ -1366,7 +1464,7 @@ int main(int argc, char** argv) {
                     } else {
                         snprintf(statusToast, sizeof(statusToast), "Island full (100/100 Miis)!");
                     }
-                } else if (cursorIndex == 7) {
+                } else if (cursorIndex == 8) {
                     if (miiList.size() <= 1) {
                         snprintf(statusToast, sizeof(statusToast), "Cannot delete the last Mii!");
                     } else if (!confirmDeleteMii) {
@@ -1561,22 +1659,17 @@ int main(int argc, char** argv) {
         }
         else if (currentState == STATE_MII_ITEM_PICKER) {
             std::vector<u16> slots; bool hasColors = false; CategoryInfo* cat = nullptr;
-            getMiiPickerSlotList(miiPickerField, slots, hasColors, cat);
+            getFilteredPickerSlots(miiPickerField, slots, hasColors, cat);
             int total = (int)slots.size();
             adjustListNav(kDown, total);
-            if (total > 0) {
-                if (kDown & KEY_L) {
-                    cursorIndex -= 10;
-                    if (cursorIndex < 0) cursorIndex = 0;
-                    if (cursorIndex < scrollOffset) scrollOffset = cursorIndex;
-                }
-                if (kDown & KEY_R) {
-                    cursorIndex += 10;
-                    if (cursorIndex >= total) cursorIndex = total - 1;
-                    if (cursorIndex >= scrollOffset + MAX_VISIBLE_ROWS) scrollOffset = cursorIndex - MAX_VISIBLE_ROWS + 1;
+            if (kDown & KEY_Y) {
+                if (editStringWithKeyboard(listSearchQuery, 24, "Search picker (blank = all)")) {
+                    cursorIndex = 0;
+                    scrollOffset = 0;
                 }
             }
             if (kDown & KEY_B) {
+                listSearchQuery[0] = '\0';
                 currentState = STATE_MII_GIFTS_FOODS;
                 cursorIndex = miiPickerField;
                 scrollOffset = (cursorIndex >= MAX_VISIBLE_ROWS) ? (cursorIndex - MAX_VISIBLE_ROWS + 1) : 0;
@@ -1595,6 +1688,7 @@ int main(int argc, char** argv) {
                     } else if (miiPickerField >= 10 && miiPickerField < 18) {
                         activeMii.levelUpGiftsDirty = true;
                     }
+                    listSearchQuery[0] = '\0';
                     currentState = STATE_MII_GIFTS_FOODS;
                     cursorIndex = miiPickerField;
                     scrollOffset = (cursorIndex >= MAX_VISIBLE_ROWS) ? (cursorIndex - MAX_VISIBLE_ROWS + 1) : 0;
@@ -1640,9 +1734,121 @@ int main(int argc, char** argv) {
                     activeMii.equippedHatColor = (u8)cursorIndex;
                     activeMii.equippedHatDirty = true;
                 }
+                listSearchQuery[0] = '\0';
                 currentState = STATE_MII_GIFTS_FOODS;
                 cursorIndex = miiPickerField;
                 scrollOffset = (cursorIndex >= MAX_VISIBLE_ROWS) ? (cursorIndex - MAX_VISIBLE_ROWS + 1) : 0;
+            }
+        }
+        else if (currentState == STATE_MII_WARDROBE_MENU) {
+            adjustListNav(kDown, 4);
+            if (kDown & KEY_B) {
+                currentState = STATE_MII_SUBMENU;
+                cursorIndex = 4; scrollOffset = 0;
+            }
+            if (kDown & KEY_A) {
+                wardrobeTab = cursorIndex;
+                wardrobeDirty = false;
+                listSearchQuery[0] = '\0';
+                currentState = STATE_MII_WARDROBE_LIST;
+                cursorIndex = 0; scrollOffset = 0;
+            }
+        }
+        else if (currentState == STATE_MII_WARDROBE_LIST) {
+            CategoryInfo* cat = (wardrobeTab == 0) ? &categories[1]
+                              : (wardrobeTab == 1) ? &categories[2]
+                              : (wardrobeTab == 2) ? &categories[3]
+                                                   : &categories[0];
+            std::vector<int> visiblePos = getFilteredCategoryPositions(cat);
+            int total = (int)visiblePos.size();
+            adjustListNav(kDown, total);
+            if (kDown & KEY_Y) {
+                if (editStringWithKeyboard(listSearchQuery, 24, "Search wardrobe (blank = all)")) {
+                    cursorIndex = 0;
+                    scrollOffset = 0;
+                }
+            }
+            if (kDown & KEY_B) {
+                if (wardrobeDirty) {
+                    if (wardrobeTab == 0)      writeMiiWardrobeClothes(file.get(), archive.get(), currentRegion, activeMii.slotIndex, activeWardrobe.clothes);
+                    else if (wardrobeTab == 1) writeMiiWardrobeHats(file.get(), archive.get(), currentRegion, activeMii.slotIndex, activeWardrobe.hats);
+                    else if (wardrobeTab == 2) writeMiiWardrobeInteriors(file.get(), archive.get(), currentRegion, activeMii.slotIndex, activeWardrobe.interiors);
+                    else {
+                        writeMiiEatenFoods(file.get(), archive.get(), currentRegion, activeMii.slotIndex, activeWardrobe.eatenFoods);
+                        memcpy(activeMii.eatenFoods, activeWardrobe.eatenFoods, 32);
+                    }
+                    wardrobeDirty = false;
+                    snprintf(statusToast, sizeof(statusToast), "Saved %s's collection!", activeMii.nickname);
+                }
+                listSearchQuery[0] = '\0';
+                currentState = STATE_MII_WARDROBE_MENU;
+                cursorIndex = wardrobeTab; scrollOffset = 0;
+            }
+            if (kDown & KEY_X) {
+                if (wardrobeTab == 0) {
+                    for (int orig : cat->filteredIndices) {
+                        if (orig >= 0 && orig < 447) {
+                            int vc = getValidColorCount(cat, orig);
+                            if (vc > 8) vc = 8;
+                            activeWardrobe.clothes[orig] = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
+                        }
+                    }
+                    snprintf(statusToast, sizeof(statusToast), "Unlocked all Clothes for %s!", activeMii.nickname);
+                } else if (wardrobeTab == 1) {
+                    for (int orig : cat->filteredIndices) {
+                        if (orig >= 0 && orig < 219) {
+                            int vc = getValidColorCount(cat, orig);
+                            if (vc > 8) vc = 8;
+                            activeWardrobe.hats[orig] = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
+                        }
+                    }
+                    snprintf(statusToast, sizeof(statusToast), "Unlocked all Hats for %s!", activeMii.nickname);
+                } else if (wardrobeTab == 2) {
+                    for (int orig : cat->filteredIndices) {
+                        if (orig >= 0 && orig < 102) activeWardrobe.interiors[orig / 8] |= (u8)(1u << (orig % 8));
+                    }
+                    snprintf(statusToast, sizeof(statusToast), "Unlocked all Interiors for %s!", activeMii.nickname);
+                } else {
+                    for (int orig : cat->filteredIndices) {
+                        if (orig >= 0 && orig < 231) activeWardrobe.eatenFoods[orig / 8] |= (u8)(1u << (orig % 8));
+                    }
+                    snprintf(statusToast, sizeof(statusToast), "Marked all Foods eaten for %s!", activeMii.nickname);
+                }
+                wardrobeDirty = true;
+            }
+            if (((kDown & KEY_A) || (kDown & KEY_LEFT) || (kDown & KEY_RIGHT)) && total > 0 && cursorIndex < total) {
+                int orig = cat->filteredIndices[visiblePos[cursorIndex]];
+                bool forceOff = (kDown & KEY_LEFT) != 0;
+                bool forceOn  = (kDown & KEY_RIGHT) != 0;
+                if (wardrobeTab == 0 && orig >= 0 && orig < 447) {
+                    int vc = getValidColorCount(cat, orig);
+                    if (vc > 8) vc = 8;
+                    u8 fullMask = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
+                    if (forceOff) activeWardrobe.clothes[orig] = 0;
+                    else if (forceOn) activeWardrobe.clothes[orig] = fullMask;
+                    else activeWardrobe.clothes[orig] = (activeWardrobe.clothes[orig] == 0) ? fullMask : 0;
+                    wardrobeDirty = true;
+                } else if (wardrobeTab == 1 && orig >= 0 && orig < 219) {
+                    int vc = getValidColorCount(cat, orig);
+                    if (vc > 8) vc = 8;
+                    u8 fullMask = (vc > 0) ? (u8)((1u << vc) - 1u) : 0;
+                    if (forceOff) activeWardrobe.hats[orig] = 0;
+                    else if (forceOn) activeWardrobe.hats[orig] = fullMask;
+                    else activeWardrobe.hats[orig] = (activeWardrobe.hats[orig] == 0) ? fullMask : 0;
+                    wardrobeDirty = true;
+                } else if (wardrobeTab == 2 && orig >= 0 && orig < 102) {
+                    u8 bit = (u8)(1u << (orig % 8));
+                    if (forceOff) activeWardrobe.interiors[orig / 8] &= (u8)~bit;
+                    else if (forceOn) activeWardrobe.interiors[orig / 8] |= bit;
+                    else activeWardrobe.interiors[orig / 8] ^= bit;
+                    wardrobeDirty = true;
+                } else if (wardrobeTab == 3 && orig >= 0 && orig < 231) {
+                    u8 bit = (u8)(1u << (orig % 8));
+                    if (forceOff) activeWardrobe.eatenFoods[orig / 8] &= (u8)~bit;
+                    else if (forceOn) activeWardrobe.eatenFoods[orig / 8] |= bit;
+                    else activeWardrobe.eatenFoods[orig / 8] ^= bit;
+                    wardrobeDirty = true;
+                }
             }
         }
         // ── Relationship Editor (#44) ────────────────────────────────
@@ -1979,8 +2185,13 @@ int main(int argc, char** argv) {
                      "[B] Back");
         } else if (currentState >= STATE_CATEGORY_FOOD && currentState <= STATE_CATEGORY_TREASURES) {
             CategoryInfo* cat = getCategoryForState(currentState);
+            std::vector<int> visiblePos = getFilteredCategoryPositions(cat);
             headerIcon = SPR_ICON_FOOD + (size_t)(currentState - STATE_CATEGORY_FOOD);
-            snprintf(headerTitle, sizeof(headerTitle), "%s (%zu items)", getTitleForState(currentState), cat->filteredIndices.size());
+            if (listSearchQuery[0] != '\0') {
+                snprintf(headerTitle, sizeof(headerTitle), "%s [%s] (%zu)", getTitleForState(currentState), listSearchQuery, visiblePos.size());
+            } else {
+                snprintf(headerTitle, sizeof(headerTitle), "%s (%zu items)", getTitleForState(currentState), visiblePos.size());
+            }
             u32 totalBytes = (u32)(cat->maxItems * cat->bytesPerItem);
             if (cachedCatState != currentState || cachedCatBytes.size() != totalBytes) {
                 cachedCatBytes.assign(totalBytes, 0xFD);
@@ -1988,8 +2199,8 @@ int main(int argc, char** argv) {
                 file->read(cat->saveBase, cachedCatBytes.data(), totalBytes, &br);
                 cachedCatState = currentState;
             }
-            for (size_t i = 0; i < cat->filteredIndices.size(); i++) {
-                int orig = cat->filteredIndices[i];
+            for (size_t i = 0; i < visiblePos.size(); i++) {
+                int orig = cat->filteredIndices[visiblePos[i]];
                 UIRow r;
                 if (cat->names != NULL) {
                     strncpy(r.label, cat->names[orig + cat->nameOffset], sizeof(r.label) - 1);
@@ -2005,8 +2216,8 @@ int main(int argc, char** argv) {
                 rows.push_back(r);
             }
             snprintf(bottomHint, sizeof(bottomHint),
-                     "[A] Set Quantity   [X] Unlock All (x99)\n"
-                     "[Up/Down] Scroll   [B] Back\n%s", statusToast);
+                     "[A] Set Qty  [X] Unlock All  [Y] Search\n"
+                     "[L/R] Page   [B] Back\n%s", statusToast);
         } else if (currentState == STATE_COLOR_SELECT) {
             CategoryInfo* cat = getCategoryForState(previousCategory);
             int originalIdx = cat->filteredIndices[savedItemCursor];
@@ -2054,14 +2265,15 @@ int main(int argc, char** argv) {
         } else if (currentState == STATE_MII_SUBMENU) {
             headerIcon = SPR_ICON_MII;
             snprintf(headerTitle, sizeof(headerTitle), "Mii: %s (Slot %d)", activeMii.nickname, activeMii.slotIndex + 1);
-            const char* subs[8] = {
+            const char* subs[9] = {
                 "Status & Stats", "Profile & Names", "Voice & Personality",
-                "Equipped, Gifts & Foods", "Export .tlmii to SD", "Import .tlmii from SD",
+                "Equipped, Gifts & Foods", "Wardrobe & Collections",
+                "Export .tlmii to SD", "Import .tlmii from SD",
                 "Clone Mii to Empty Slot", "Delete Mii (Wipe Slot)"
             };
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < 9; i++) {
                 UIRow r; snprintf(r.label, sizeof(r.label), "%s", subs[i]); r.value[0] = '\0'; r.iconIdx = SPR_COUNT;
-                if (i == 7 && confirmDeleteMii) snprintf(r.value, sizeof(r.value), "CONFIRM?");
+                if (i == 8 && confirmDeleteMii) snprintf(r.value, sizeof(r.value), "CONFIRM?");
                 rows.push_back(r);
             }
             snprintf(bottomHint, sizeof(bottomHint), "[A] Open / Confirm   [B] Back to Mii List\n%s", statusToast);
@@ -2159,12 +2371,16 @@ int main(int argc, char** argv) {
                 "Pick Favorite #2", "Pick Favorite #3", "Pick Worst Food", "Pick Worst Ever"
             };
             if (miiPickerField >= 0 && miiPickerField < 10) {
-                snprintf(headerTitle, sizeof(headerTitle), "%s (%s)", FIELD_TITLES[miiPickerField], activeMii.nickname);
+                if (listSearchQuery[0] != '\0') {
+                    snprintf(headerTitle, sizeof(headerTitle), "%s [%s]", FIELD_TITLES[miiPickerField], listSearchQuery);
+                } else {
+                    snprintf(headerTitle, sizeof(headerTitle), "%s (%s)", FIELD_TITLES[miiPickerField], activeMii.nickname);
+                }
             } else {
                 snprintf(headerTitle, sizeof(headerTitle), "Pick Gift #%d (%s)", miiPickerField - 9, activeMii.nickname);
             }
             std::vector<u16> slots; bool hasColors = false; CategoryInfo* cat = nullptr;
-            getMiiPickerSlotList(miiPickerField, slots, hasColors, cat);
+            getFilteredPickerSlots(miiPickerField, slots, hasColors, cat);
             u16 curSlot = *getMiiEquipFoodFieldPtr(activeMii, miiPickerField);
             for (size_t i = 0; i < slots.size(); i++) {
                 u16 s = slots[i];
@@ -2191,7 +2407,7 @@ int main(int argc, char** argv) {
                 else r.value[0] = '\0';
                 rows.push_back(r);
             }
-            snprintf(bottomHint, sizeof(bottomHint), "[A] Select   [L/R] Page +/-10   [B] Back");
+            snprintf(bottomHint, sizeof(bottomHint), "[A] Select  [L/R] Page  [Y] Search  [B] Back");
         } else if (currentState == STATE_MII_COLOR_PICKER) {
             headerIcon = SPR_ICON_MII;
             int validColors = getValidColorCountForMsbt(miiPickerField, (u16)miiPickerSlot);
@@ -2217,6 +2433,66 @@ int main(int argc, char** argv) {
                 rows.push_back(r);
             }
             snprintf(bottomHint, sizeof(bottomHint), "[A] Equip Color   [B] Back");
+        } else if (currentState == STATE_MII_WARDROBE_MENU) {
+            headerIcon = SPR_ICON_CLOTHES;
+            snprintf(headerTitle, sizeof(headerTitle), "%s — Wardrobe & Collections", activeMii.nickname);
+            int cOwned = 0, hOwned = 0, iOwned = 0, fEaten = 0;
+            for (int orig : categories[1].filteredIndices) if (orig >= 0 && orig < 447 && activeWardrobe.clothes[orig] != 0) cOwned++;
+            for (int orig : categories[2].filteredIndices) if (orig >= 0 && orig < 219 && activeWardrobe.hats[orig] != 0) hOwned++;
+            for (int orig : categories[3].filteredIndices) if (orig >= 0 && orig < 102 && (activeWardrobe.interiors[orig / 8] & (1u << (orig % 8)))) iOwned++;
+            for (int orig : categories[0].filteredIndices) if (orig >= 0 && orig < 231 && (activeWardrobe.eatenFoods[orig / 8] & (1u << (orig % 8)))) fEaten++;
+            UIRow r0; snprintf(r0.label, sizeof(r0.label), "Owned Clothes"); snprintf(r0.value, sizeof(r0.value), "%d / %zu", cOwned, categories[1].filteredIndices.size()); r0.iconIdx = SPR_ICON_CLOTHES;
+            UIRow r1; snprintf(r1.label, sizeof(r1.label), "Owned Hats"); snprintf(r1.value, sizeof(r1.value), "%d / %zu", hOwned, categories[2].filteredIndices.size()); r1.iconIdx = SPR_ICON_HATS;
+            UIRow r2; snprintf(r2.label, sizeof(r2.label), "Owned Interiors"); snprintf(r2.value, sizeof(r2.value), "%d / %zu", iOwned, categories[3].filteredIndices.size()); r2.iconIdx = SPR_ICON_INTERIORS;
+            UIRow r3; snprintf(r3.label, sizeof(r3.label), "Eaten / Discovered Foods"); snprintf(r3.value, sizeof(r3.value), "%d / %zu", fEaten, categories[0].filteredIndices.size()); r3.iconIdx = SPR_ICON_FOOD;
+            rows.push_back(r0); rows.push_back(r1); rows.push_back(r2); rows.push_back(r3);
+            snprintf(bottomHint, sizeof(bottomHint), "[A] Open Collection   [B] Back\n%s", statusToast);
+        } else if (currentState == STATE_MII_WARDROBE_LIST) {
+            CategoryInfo* cat = (wardrobeTab == 0) ? &categories[1]
+                              : (wardrobeTab == 1) ? &categories[2]
+                              : (wardrobeTab == 2) ? &categories[3]
+                                                   : &categories[0];
+            static const char* TAB_TITLES[4] = { "Clothes", "Hats", "Interiors", "Eaten Foods" };
+            headerIcon = (wardrobeTab == 0) ? SPR_ICON_CLOTHES
+                       : (wardrobeTab == 1) ? SPR_ICON_HATS
+                       : (wardrobeTab == 2) ? SPR_ICON_INTERIORS
+                                            : SPR_ICON_FOOD;
+            std::vector<int> visiblePos = getFilteredCategoryPositions(cat);
+            if (listSearchQuery[0] != '\0') {
+                snprintf(headerTitle, sizeof(headerTitle), "%s [%s] (%zu)", TAB_TITLES[wardrobeTab], listSearchQuery, visiblePos.size());
+            } else {
+                snprintf(headerTitle, sizeof(headerTitle), "%s — %s (%zu)", activeMii.nickname, TAB_TITLES[wardrobeTab], visiblePos.size());
+            }
+            for (size_t i = 0; i < visiblePos.size(); i++) {
+                int orig = cat->filteredIndices[visiblePos[i]];
+                UIRow r; r.iconIdx = SPR_COUNT;
+                if (cat->names != NULL) {
+                    strncpy(r.label, cat->names[orig + cat->nameOffset], sizeof(r.label) - 1);
+                    r.label[sizeof(r.label) - 1] = '\0';
+                    capitalizeString(r.label);
+                } else {
+                    snprintf(r.label, sizeof(r.label), "Item #%d", orig + 1);
+                }
+                if (wardrobeTab == 0 || wardrobeTab == 1) {
+                    u8 mask = (wardrobeTab == 0) ? ((orig < 447) ? activeWardrobe.clothes[orig] : 0)
+                                                 : ((orig < 219) ? activeWardrobe.hats[orig] : 0);
+                    int vc = getValidColorCount(cat, orig);
+                    int ownedCols = 0;
+                    for (int b = 0; b < vc && b < 8; b++) if (mask & (1u << b)) ownedCols++;
+                    if (ownedCols == 0) snprintf(r.value, sizeof(r.value), "None");
+                    else snprintf(r.value, sizeof(r.value), "%d/%d col", ownedCols, vc);
+                } else if (wardrobeTab == 2) {
+                    bool owned = (orig < 102) && ((activeWardrobe.interiors[orig / 8] & (1u << (orig % 8))) != 0);
+                    snprintf(r.value, sizeof(r.value), "%s", owned ? "Owned" : "Locked");
+                } else {
+                    bool eaten = (orig < 231) && ((activeWardrobe.eatenFoods[orig / 8] & (1u << (orig % 8))) != 0);
+                    snprintf(r.value, sizeof(r.value), "%s", eaten ? "Eaten" : "Not Eaten");
+                }
+                rows.push_back(r);
+            }
+            snprintf(bottomHint, sizeof(bottomHint),
+                     "[A] Toggle  [X] Unlock All  [Y] Search\n"
+                     "[L/R] Page  [B] Save & Back  %s", statusToast);
         } else if (currentState == STATE_REL_MII_A || currentState == STATE_REL_MII_B) {
             headerIcon = SPR_ICON_RELATIONSHIPS;
             snprintf(headerTitle, sizeof(headerTitle),
