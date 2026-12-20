@@ -389,8 +389,8 @@ struct TravelerSummary {
 };
 
 static inline u64 getTravelerBase(SaveRegion reg, int slot) {
-    u64 base = (reg == REGION_JP) ? 0x2C740 : 0x318B0;
-    u64 stride = (reg == REGION_JP) ? 0xB58 : 0xC28;
+    u64 base = (reg == REGION_JP) ? 0x318B0 : 0x392C0;
+    u64 stride = 0xC28;
     return base + ((u64)slot * stride);
 }
 
@@ -408,7 +408,7 @@ static inline void readTravelerSummary(SafeFile* file, SaveRegion reg, int slot,
 
 static inline void clearTravelerSlot(SafeFile* file, SafeArchive* archive, SaveRegion reg, int slot) {
     if (!file || !file->isOpen() || slot < 0 || slot >= MAX_TRAVELERS) return;
-    u64 stride = (reg == REGION_JP) ? 0xB58 : 0xC28;
+    u64 stride = 0xC28;
     std::vector<u8> zeros(stride, 0);
     u32 bw = 0;
     file->write(getTravelerBase(reg, slot), zeros.data(), (u32)stride, &bw);
@@ -448,7 +448,7 @@ static inline void readTravelerData(SafeFile* file, SaveRegion reg, int slot, Tr
 }
 
 static inline void writeTravelerData(SafeFile* file, SafeArchive* archive, SaveRegion reg, const TravelerData& in) {
-    if (!file || !file->isOpen() || in.slot < 0 || in.slot >= MAX_TRAVELERS) return;
+    if (!file || !file->isOpen() || !in.present || in.slot < 0 || in.slot >= MAX_TRAVELERS) return;
     u64 base = getTravelerBase(reg, in.slot);
     u32 bw = 0;
     u16 nick16[10] = {0};
@@ -481,7 +481,7 @@ static inline const char* getConcertGenreName(u8 g) {
 static inline void readConcertSong(SafeFile* file, int songIdx, ConcertSongData& out) {
     memset(&out, 0, sizeof(out));
     if (!file || !file->isOpen() || songIdx < 0 || songIdx >= 8) return;
-    u64 songBase = 0x17B6E4 + ((u64)songIdx * 0x5A0);
+    u64 songBase = 0x17B6E4 + ((u64)songIdx * 0x5C4);
     u32 br = 0;
     u16 title16[33] = {0};
     file->read(songBase + 0x548, title16, 64, &br);
@@ -497,7 +497,7 @@ static inline void readConcertSong(SafeFile* file, int songIdx, ConcertSongData&
 
 static inline void writeConcertSong(SafeFile* file, SafeArchive* archive, int songIdx, const ConcertSongData& in) {
     if (!file || !file->isOpen() || songIdx < 0 || songIdx >= 8) return;
-    u64 songBase = 0x17B6E4 + ((u64)songIdx * 0x5A0);
+    u64 songBase = 0x17B6E4 + ((u64)songIdx * 0x5C4);
     u32 bw = 0;
     u16 title16[32] = {0};
     utf8_to_utf16le_buf(title16, 32, in.title);

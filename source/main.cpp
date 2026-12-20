@@ -2344,8 +2344,12 @@ int main(int argc, char** argv) {
             if ((kDown & KEY_A) && fileOpenSuccess) {
                 activeTravelerIdx = cursorIndex;
                 readTravelerData(file.get(), currentRegion, activeTravelerIdx, activeTraveler);
-                currentState = STATE_TRAVELER_EDIT;
-                cursorIndex = 0; scrollOffset = 0;
+                if (!activeTraveler.present) {
+                    snprintf(statusToast, sizeof(statusToast), "Slot %d is empty (cannot edit empty traveler).", activeTravelerIdx + 1);
+                } else {
+                    currentState = STATE_TRAVELER_EDIT;
+                    cursorIndex = 0; scrollOffset = 0;
+                }
             }
             if ((kDown & KEY_X) && fileOpenSuccess) {
                 clearTravelerSlot(file.get(), archive.get(), currentRegion, cursorIndex);
