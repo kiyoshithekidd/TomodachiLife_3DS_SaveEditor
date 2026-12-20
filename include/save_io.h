@@ -79,6 +79,8 @@ static inline void utf8_to_utf16le_buf(u16* outUtf16, size_t maxChars, const cha
 class SafeArchive {
 private:
     FS_Archive mArchive = 0;
+    bool mDirty = false;
+    bool mDeferredCommit = true;
 public:
 #ifndef HOST_TEST
     SafeArchive(FS_ArchiveID id, FS_Path path) {
@@ -93,12 +95,23 @@ public:
     }
     Result commit() {
         if (!mArchive) return -1;
-        return FSUSER_ControlArchive(mArchive, ARCHIVE_ACTION_COMMIT_SAVE_DATA, NULL, 0, NULL, 0);
+        mDirty = true;
+        if (mDeferredCommit) return 0;
+        return commitNow();
+    }
+    Result commitNow() {
+        if (!mArchive) return -1;
+        Result res = FSUSER_ControlArchive(mArchive, ARCHIVE_ACTION_COMMIT_SAVE_DATA, NULL, 0, NULL, 0);
+        if (!R_FAILED(res)) mDirty = false;
+        return res;
     }
 #else
     SafeArchive() {}
-    Result commit() { return 0; }
+    Result commit() { mDirty = true; return 0; }
+    Result commitNow() { mDirty = false; return 0; }
 #endif
+    bool isDirty() const { return mDirty; }
+    void setDeferredCommit(bool deferred) { mDeferredCommit = deferred; }
     FS_Archive get() const { return mArchive; }
     SafeArchive(const SafeArchive&) = delete;
     SafeArchive& operator=(const SafeArchive&) = delete;
@@ -113,6 +126,7 @@ class SafeFile {
 private:
     Handle mHandle = 0;
     FILE* mStdFile = NULL;
+    bool mHasWritten = false;
 
     void ensureBackupBeforeWrite() {
         if (g_backupCreated) return;
@@ -236,6 +250,7 @@ public:
     Result write(u64 offset, const void* data, u32 size, u32* bytesWritten) {
         if (!isOpen()) return -1;
         ensureBackupBeforeWrite();
+        mHasWritten = true;
 #ifndef HOST_TEST
         if (mHandle) {
             return FSFILE_Write(mHandle, bytesWritten, offset, data, size, FS_WRITE_FLUSH);
@@ -250,6 +265,9 @@ public:
         }
         return -1;
     }
+
+    bool hasWritten() const { return mHasWritten; }
+    void clearWritten() { mHasWritten = false; }
 
     Result read(u64 offset, void* data, u32 size, u32* bytesRead) {
 #ifndef HOST_TEST

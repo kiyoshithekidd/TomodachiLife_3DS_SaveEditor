@@ -799,8 +799,123 @@ bool restoreBackup(SafeFile* file, SafeArchive* archive, bool initialOnly = fals
     }
     fclose(in);
 
-    if (archive && archive->get() != 0) archive->commit();
+    if (archive && archive->get() != 0) archive->commitNow();
+    file->clearWritten();
     snprintf(g_backupStatus, sizeof(g_backupStatus), initialOnly ? "Restored initial .bak!" : "Restored from .bak!");
+    return true;
+}
+
+// ── Automatic Pre-Commit Save Validation & Rollback Gate ─────────────
+
+struct SaveIntegritySnapshot {
+    bool valid = false;
+    u64 expectedSize = 0;
+    u8 expectedHeader[8] = {0};
+    std::vector<u32> shopFFOffsets;
+};
+
+static void captureIntegritySnapshot(SafeFile* file, SaveIntegritySnapshot& snap) {
+    snap.valid = false;
+    snap.expectedSize = 0;
+    memset(snap.expectedHeader, 0, sizeof(snap.expectedHeader));
+    snap.shopFFOffsets.clear();
+    if (!file || !file->isOpen()) return;
+
+    snap.expectedSize = file->getSize();
+    u32 br = 0;
+    if (snap.expectedSize < 0x10000 || R_FAILED(file->read(0, snap.expectedHeader, 8, &br)) || br != 8) {
+        return;
+    }
+
+    // Snapshot all 0xFF sentinel offsets in Foods, Clothes, Hats, Interiors
+    const int shopCats[4] = {0, 1, 2, 3};
+    for (int ci = 0; ci < 4; ci++) {
+        CategoryInfo& cat = categories[shopCats[ci]];
+        if (cat.maxItems <= 0 || cat.bytesPerItem <= 0) continue;
+        u32 totalBytes = (u32)(cat.maxItems * cat.bytesPerItem);
+        std::vector<u8> buf(totalBytes, 0);
+        if (R_FAILED(file->read(cat.saveBase, buf.data(), totalBytes, &br)) || br == 0) continue;
+        for (u32 i = 0; i < br; i++) {
+            if (buf[i] == 0xFF) snap.shopFFOffsets.push_back(cat.saveBase + i);
+        }
+    }
+    snap.valid = true;
+}
+
+static bool validateAndCommitSave(SafeFile* file, SafeArchive* archive, SaveRegion reg,
+                                  const SaveIntegritySnapshot& snap,
+                                  char* outToast, size_t outToastSz) {
+    if (!file || !file->isOpen()) return false;
+
+    // 1. Fatal Integrity Check: file size & 8-byte header magic/size
+    if (snap.valid) {
+        u64 curSize = file->getSize();
+        u8 curHeader[8] = {0};
+        u32 br = 0;
+        bool headerOk = (curSize == snap.expectedSize) &&
+                        !R_FAILED(file->read(0, curHeader, 8, &br)) && br == 8 &&
+                        (memcmp(curHeader, snap.expectedHeader, 8) == 0);
+        if (!headerOk) {
+            // Fatal corruption detected — block commit & auto-rollback!
+            if (g_backupCreated) {
+                restoreBackup(file, archive, false);
+            }
+            if (outToast && outToastSz > 0) {
+                snprintf(outToast, outToastSz, "BLOCKED! Header/size error - rolled back.");
+            }
+            return false;
+        }
+    }
+
+    // 2. Auto-Repair Shop 0xFF Sentinels (if any were overwritten)
+    int sentinelFixes = 0;
+    if (snap.valid && !snap.shopFFOffsets.empty()) {
+        const u8 ffByte = 0xFF;
+        for (size_t i = 0; i < snap.shopFFOffsets.size(); i++) {
+            u32 off = snap.shopFFOffsets[i];
+            u8 cur = 0xFF;
+            u32 br = 0;
+            if (!R_FAILED(file->read(off, &cur, 1, &br)) && br == 1 && cur != 0xFF) {
+                u32 bw = 0;
+                file->write(off, &ffByte, 1, &bw);
+                sentinelFixes++;
+            }
+        }
+    }
+
+    // 3. Auto-Sanitize All Registered Miis' Wardrobes against Shop 0xFF masks
+    int wardrobeFixes = sanitizeAllMiiWardrobes(file, nullptr, reg,
+                                                categories[1].saveBase, categories[1].maxItems,
+                                                categories[2].saveBase, categories[2].maxItems,
+                                                categories[3].saveBase, categories[3].maxItems,
+                                                categories[0].saveBase, categories[0].maxItems,
+                                                nullptr);
+
+    // 4. Auto-Verify & Fix Mii CFSD CRC16-XMODEM Checksums
+    int crcFixes = verifyAndRepairAllMiiChecksums(file, nullptr, reg, nullptr);
+
+    // 5. Auto-Repair Malformed Window Interactions
+    int interFixes = repairSaveInteractions(file, nullptr, reg);
+
+    // 6. Commit validated transaction to 3DS save archive
+    if (archive && archive->get() != 0) {
+        if (R_FAILED(archive->commitNow())) {
+            if (outToast && outToastSz > 0) {
+                snprintf(outToast, outToastSz, "Save commit failed! Backup intact.");
+            }
+            return false;
+        }
+    }
+    file->clearWritten();
+
+    int totalFixes = sentinelFixes + wardrobeFixes + crcFixes + interFixes;
+    if (outToast && outToastSz > 0) {
+        if (totalFixes > 0) {
+            snprintf(outToast, outToastSz, "Validated & saved (auto-fixed %d)!", totalFixes);
+        } else {
+            snprintf(outToast, outToastSz, "Save validated OK & committed!");
+        }
+    }
     return true;
 }
 
@@ -1093,6 +1208,11 @@ int main(int argc, char** argv) {
     initCategory(categories[6], NULL, 0, 0, 48, 0x19E2, 1, false, false);
     updateRegionOffsets();
 
+    SaveIntegritySnapshot integritySnapshot;
+    if (fileOpenSuccess) {
+        captureIntegritySnapshot(file.get(), integritySnapshot);
+    }
+
     // ── Module State Data ────────────────────────────────────────────
     std::vector<MiiEntry> miiList;
     int selectedMiiListIdx = 0;
@@ -1267,8 +1387,15 @@ int main(int argc, char** argv) {
         }
 
         if (kDown & KEY_START) {
-            if (fileOpenSuccess && archive != nullptr && archive->get() != 0) {
-                archive->commit();
+            if (fileOpenSuccess && (file->hasWritten() || (archive != nullptr && archive->isDirty()))) {
+                renderBusyFrame("Validating Save...", "Checking header, sentinels, wardrobes & CRCs...");
+                if (!validateAndCommitSave(file.get(), archive.get(), currentRegion, integritySnapshot,
+                                           statusToast, sizeof(statusToast))) {
+                    // Fatal validation failure: stay in app so user sees the alert
+                    currentState = STATE_MAIN_MENU;
+                    cursorIndex = 0; scrollOffset = 0;
+                    continue;
+                }
             }
             break;
         }
@@ -1327,6 +1454,7 @@ int main(int argc, char** argv) {
             if ((kDown & KEY_Y) && fileOpenSuccess) {
                 if (restoreBackup(file.get(), archive.get())) {
                     readIslandMetadata(file.get(), currentRegion, &currentMoney, islandNameUTF8);
+                    captureIntegritySnapshot(file.get(), integritySnapshot);
                     invalidateCaches();
                     snprintf(statusToast, sizeof(statusToast), "Restored from savedataArc.bak!");
                 }
@@ -1335,12 +1463,18 @@ int main(int argc, char** argv) {
                 currentRegion = (SaveRegion)(((int)currentRegion + 3) % 4);
                 updateRegionOffsets();
                 invalidateCaches();
-                if (fileOpenSuccess) readIslandMetadata(file.get(), currentRegion, &currentMoney, islandNameUTF8);
+                if (fileOpenSuccess) {
+                    readIslandMetadata(file.get(), currentRegion, &currentMoney, islandNameUTF8);
+                    if (!file->hasWritten()) captureIntegritySnapshot(file.get(), integritySnapshot);
+                }
             } else if (kDown & KEY_R) {
                 currentRegion = (SaveRegion)(((int)currentRegion + 1) % 4);
                 updateRegionOffsets();
                 invalidateCaches();
-                if (fileOpenSuccess) readIslandMetadata(file.get(), currentRegion, &currentMoney, islandNameUTF8);
+                if (fileOpenSuccess) {
+                    readIslandMetadata(file.get(), currentRegion, &currentMoney, islandNameUTF8);
+                    if (!file->hasWritten()) captureIntegritySnapshot(file.get(), integritySnapshot);
+                }
             }
         }
         else if (currentState == STATE_MONEY_EDIT) {
@@ -2112,7 +2246,7 @@ int main(int argc, char** argv) {
         }
         // ── Quick Extras & Save Repair (#48, #57) ────────────────────
         else if (currentState == STATE_EXTRAS_MENU) {
-            adjustListNav(kDown, 10);
+            adjustListNav(kDown, 11);
             if (kDown & KEY_B) { currentState = STATE_MAIN_MENU; cursorIndex = 13; scrollOffset = 0; }
             if ((kDown & KEY_A) && fileOpenSuccess) {
                 renderBusyFrame("Applying Extras...", "Updating save data. Please wait...");
@@ -2152,8 +2286,13 @@ int main(int argc, char** argv) {
                                                         &checked);
                     snprintf(statusToast, sizeof(statusToast), "Sanitized %d/%d Miis' wardrobes!", fixed, checked);
                 } else if (cursorIndex == 9) {
+                    renderBusyFrame("Validating Save...", "Checking header, sentinels, wardrobes & CRCs...");
+                    validateAndCommitSave(file.get(), archive.get(), currentRegion, integritySnapshot,
+                                          statusToast, sizeof(statusToast));
+                } else if (cursorIndex == 10) {
                     if (restoreBackup(file.get(), archive.get(), true)) {
                         readIslandMetadata(file.get(), currentRegion, &currentMoney, islandNameUTF8);
+                        captureIntegritySnapshot(file.get(), integritySnapshot);
                         snprintf(statusToast, sizeof(statusToast), "Restored savedataArc_initial.bak!");
                     } else {
                         snprintf(statusToast, sizeof(statusToast), "No savedataArc_initial.bak found!");
@@ -2274,12 +2413,13 @@ int main(int argc, char** argv) {
                 r.iconIdx = MAIN_DEFS[i].icon;
                 rows.push_back(r);
             }
+            bool hasPending = file->hasWritten() || (archive != nullptr && archive->isDirty());
             snprintf(bottomHint, sizeof(bottomHint),
                      "[A] Open  [X] Travelers/Concert  [Y] Restore .bak\n"
                      "[L/R] Region  |  Backup: %s\n"
                      "%s",
                      g_backupStatus,
-                     statusToast[0] ? statusToast : "[START] Save & Exit");
+                     statusToast[0] ? statusToast : (hasPending ? "[START] Validate, Save & Exit" : "[START] Exit"));
         } else if (currentState == STATE_MONEY_EDIT) {
             u32 dollars = currentMoney / 100;
             u32 cents = currentMoney % 100;
@@ -2727,8 +2867,8 @@ int main(int argc, char** argv) {
         } else if (currentState == STATE_EXTRAS_MENU) {
             headerIcon = SPR_ICON_EXTRAS;
             snprintf(headerTitle, sizeof(headerTitle), "Quick Extras & Save Repair");
-            const char* labels[10] = {"Fill All Miis' Stomachs (100%)", "Empty All Miis' Stomachs (0%)", "Max All Miis (Lv.99 + Pocket)", "Resolve All Relationship Fights", "Reset Apartment Room Layout", "Reset Mii News Flashes", "Repair Malformed Interactions", "Verify & Repair Mii Checksums", "Sanitize All Mii Wardrobes", "Restore Initial Clean Backup (.bak)"};
-            for (int i = 0; i < 10; i++) {
+            const char* labels[11] = {"Fill All Miis' Stomachs (100%)", "Empty All Miis' Stomachs (0%)", "Max All Miis (Lv.99 + Pocket)", "Resolve All Relationship Fights", "Reset Apartment Room Layout", "Reset Mii News Flashes", "Repair Malformed Interactions", "Verify & Repair Mii Checksums", "Sanitize All Mii Wardrobes", "Validate & Commit Save Now", "Restore Initial Clean Backup (.bak)"};
+            for (int i = 0; i < 11; i++) {
                 UIRow r; snprintf(r.label, sizeof(r.label), "%s", labels[i]); snprintf(r.value, sizeof(r.value), "Run"); r.iconIdx = SPR_COUNT;
                 rows.push_back(r);
             }
